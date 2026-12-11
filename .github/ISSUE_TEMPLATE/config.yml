@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Tâches du projet (ClickUp)
+    url: https://app.clickup.com/90122122920/v/f/1500930000001112/1500930000000913
+    about: Les tâches et le journal vivent dans ClickUp. Une issue ne sert qu'à signaler un bug.

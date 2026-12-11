@@ -218,20 +218,29 @@ def figure(rows: list[dict], path: Path) -> None:
 
 
 def baseline_records(name: str = "T91") -> list[dict]:
-    """The default-data results of the baseline rerun (3.13), as records of dataset ``name``:
-    PLDM from ``eval/plan/pldm.json``, GCIQL from ``baselines/default-gciql-s<seed>/eval.json``.
-    The default dataset is T91 (same config and seed as ``stitching-T91``)."""
+    """The default-data results already measured on the corrected generator, as records of
+    dataset ``name``: PLDM from the full-loss runs of the ablation (``eval/ablation/full-s<seed>.json``,
+    3 seeds, same training, planner and benchmark as 3.13), GCIQL from the baseline rerun
+    (``baselines/default-gciql-s<seed>/eval.json``). The default dataset is T91 (same config
+    and seed as ``stitching-T91``). A PLDM record trained or evaluated otherwise is refused."""
     root = data_dir()
     meta = root / "datasets" / "default" / "meta.json"
     if not meta.exists():
         return []
     stats = json.loads(meta.read_text())["stats"]
     out = []
-    pldm = root / "eval" / "plan" / "pldm.json"
-    if pldm.exists():
-        r = json.loads(pldm.read_text())
-        seed = r["model"]["train_config"]["seed"]
-        out.append({**r, "dataset": name, "method": "pldm", "seed": seed, "data": stats})
+    for path in sorted((root / "eval" / "ablation").glob("full-s*.json")):
+        r = json.loads(path.read_text())
+        expected = {
+            "train_config": TrainConfig(dataset="default", seed=r["seed"]).to_dict(),
+            "planner": MPPIConfig().to_dict(),
+            "eval_config": EvalConfig().to_dict(),
+        }
+        for key, want in json.loads(json.dumps(expected)).items():  # as saved: tuples become lists
+            got = {k: v for k, v in r[key].items() if k in want}
+            if got != want:
+                raise ValueError(f"{path}: {key} differs from the default PLDM run, cannot stand for T91")
+        out.append({**r, "dataset": name, "method": "pldm", "data": stats})
     for path in sorted((root / "baselines").glob("default-gciql-s*/eval.json")):
         r = json.loads(path.read_text())
         out.append({**r, "dataset": name, "method": "gciql", "seed": r["seed"], "data": stats})

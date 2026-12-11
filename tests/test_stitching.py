@@ -57,17 +57,29 @@ def test_pipeline_end_to_end_and_resumes(monkeypatch, tmp_path):
     assert json.loads(paths[0].read_text())["model"]["train_config"]["dataset"] == "t-T17"
 
 
-def test_report_takes_t91_from_the_baseline_rerun(monkeypatch, tmp_path):
+def test_report_takes_t91_from_the_runs_on_the_corrected_default_data(monkeypatch, tmp_path):
     monkeypatch.setenv("JEPA_MAZE_LAB_DATA", str(tmp_path))
     stats = {"crossed_fraction": 0.34, "length": 91}
     (tmp_path / "datasets" / "default").mkdir(parents=True)
     (tmp_path / "datasets" / "default" / "meta.json").write_text(json.dumps({"stats": stats}))
     rates = {"success_rate": 0.9, "success_rate_cross": 0.8, "success_rate_same_room": 1.0}
-    stitching.write_json(tmp_path / "eval" / "plan" / "pldm.json", {"model": {"train_config": {"seed": 0}}, **rates})
+
+    def pldm(seed, **train):
+        return {"seed": seed, "planner": {"type": "mppi", **stitching.MPPIConfig().to_dict()},
+                "eval_config": stitching.EvalConfig().to_dict(),
+                "train_config": {**stitching.TrainConfig(dataset="default", seed=seed).to_dict(), **train}, **rates}
+
+    for seed in (0, 1, 2):
+        stitching.write_json(tmp_path / "eval" / "ablation" / f"full-s{seed}.json", pldm(seed))
     for seed in (0, 1):
         stitching.write_json(tmp_path / "baselines" / f"default-gciql-s{seed}" / "eval.json", {"seed": seed, **rates})
     stitching.write_json(tmp_path / "eval" / "t" / "T17-pldm-s0.json", {
         "dataset": "T17", "method": "pldm", "seed": 0, "data": {"crossed_fraction": 0.45, "length": 17}, **rates})
     rows = stitching.report("t")["rows"]
     assert [(r["dataset"], r["method"], r["seeds"]) for r in rows] == [
-        ("T91", "pldm", [0]), ("T91", "gciql", [0, 1]), ("T17", "pldm", [0])]
+        ("T91", "pldm", [0, 1, 2]), ("T91", "gciql", [0, 1]), ("T17", "pldm", [0])]
+
+    # A run trained on another dataset or with other weights cannot stand for T91.
+    stitching.write_json(tmp_path / "eval" / "ablation" / "full-s1.json", pldm(1, dataset="default-v1"))
+    with pytest.raises(ValueError):
+        stitching.report("t")

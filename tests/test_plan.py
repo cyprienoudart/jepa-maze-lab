@@ -120,7 +120,7 @@ def test_mppi_with_an_inverted_cost_moves_away():
 
 def test_mppi_actions_are_bounded_and_state_follows_episodes():
     model = WorldModel(ModelConfig(channels=(4, 8), blocks=1, embed_dim=16, idm_hidden=8)).eval()
-    planner = MPPIPlanner(model, MPPIConfig(horizon=4, samples=16, chunk=20))
+    planner = MPPIPlanner(model, MPPIConfig(horizon=4, samples=16, chunk_steps=80))
     obs = LAYOUT.render(LAYOUT.sample_free(np.random.default_rng(0), 3))
     planner.reset(3)
     action = planner(obs, obs[::-1].copy())
@@ -152,3 +152,15 @@ def test_evaluate_keeps_a_stateful_policy_aligned():
 
     evaluate(Recorder(), LAYOUT, EvalConfig(n_pairs=6, cross_fraction=0.0, budget=60))
     assert calls[0] == 6 and calls[-1] < 6
+
+
+def test_chunked_rollout_matches_one_pass():
+    """The chunk bound counts predicted steps, so it only splits the work."""
+    torch.manual_seed(0)
+    model = WorldModel(ModelConfig(channels=(4, 8), blocks=1, embed_dim=16, idm_hidden=8)).eval()
+    z0, actions = torch.randn(3, 16), torch.rand(3, 10, 8, 2) - 0.5
+    with torch.no_grad():
+        whole = MPPIPlanner(model, MPPIConfig(horizon=8, samples=10))._rollout(z0, actions)
+        split = MPPIPlanner(model, MPPIConfig(horizon=8, samples=10, chunk_steps=8 * 7))._rollout(z0, actions)
+    assert whole.shape == (3, 10, 8, 16)
+    assert torch.allclose(whole, split, atol=1e-6)

@@ -82,8 +82,9 @@ class MPPIConfig:
     """Standard deviation of the Gaussian perturbations, per action coordinate."""
     temperature: float = 0.02
     """MPPI temperature, applied to costs rescaled to [0, 1] within each episode."""
-    chunk: int = 20_000
-    """Most rollouts sent to the predictor at once (bounds memory)."""
+    chunk_steps: int = 256_000
+    """Most predicted steps (rollouts x horizon) sent to the predictor at once; memory
+    grows with both, so the bound holds whatever the horizon."""
     seed: int = 0
 
     def to_dict(self) -> dict:
@@ -159,10 +160,8 @@ class MPPIPlanner:
         e, n, h, _ = actions.shape
         flat_z = z0[:, None].expand(e, n, -1).reshape(e * n, -1)
         flat_a = actions.reshape(e * n, h, 2) * MAX_STEP
-        out = [
-            self.model.rollout(flat_z[i : i + self.config.chunk], flat_a[i : i + self.config.chunk])
-            for i in range(0, e * n, self.config.chunk)
-        ]
+        chunk = max(1, self.config.chunk_steps // h)
+        out = [self.model.rollout(flat_z[i : i + chunk], flat_a[i : i + chunk]) for i in range(0, e * n, chunk)]
         return torch.cat(out).reshape(e, n, h, -1)
 
 

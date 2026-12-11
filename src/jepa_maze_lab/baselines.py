@@ -18,17 +18,15 @@ method descriptions (Ghosh et al. 2019 for GCBC; Kostrikov et al. 2021 and Park 
 Every network sees the observation and the goal stacked along channels (early fusion)
 through its own copy of the world model's encoder (:class:`jepa_maze_lab.model.Encoder`).
 
-A policy is any function ``(obs, goal) -> action`` on batches: ``obs`` and ``goal`` are
-uint8 frames (B, 2, H, W) as :meth:`Layout.render` makes them, the action is (B, 2) in
-pixels. :func:`evaluate` runs such a policy from start/goal pairs; :func:`train` turns a
-config and a dataset into a trained :class:`Agent` and its training curves, so later
-tasks can retrain the baselines on other datasets.
+:meth:`Agent.act` is a :data:`jepa_maze_lab.plan.Policy`, ``(obs, goal) -> action``, so
+the baselines run on the same benchmark as the planner (:func:`jepa_maze_lab.plan.evaluate`).
+:func:`train` turns a config and a dataset into a trained :class:`Agent` and its training
+curves, so later tasks can retrain the baselines on other datasets.
 """
 
 from __future__ import annotations
 
 import copy
-import json
 import os
 import time
 from collections.abc import Callable
@@ -43,9 +41,7 @@ from torch.nn import functional as F
 from jepa_maze_lab.data import Trajectories
 from jepa_maze_lab.env import MAX_STEP, Layout
 from jepa_maze_lab.model import Encoder, ModelConfig
-
-Policy = Callable[[np.ndarray, np.ndarray], np.ndarray]
-"""``(obs uint8 (B, 2, H, W), goal uint8 (B, 2, H, W)) -> actions float (B, 2)``, in pixels."""
+from jepa_maze_lab.train import resolve_device
 
 METHODS = ("gcbc", "gciql")
 CHECKPOINT = "agent.pt"
@@ -90,21 +86,6 @@ class BaselineConfig:
             raise ValueError("actor_p_randomgoal must be in [0, 1]")
         if not 0.5 <= self.expectile < 1.0:
             raise ValueError("expectile must be in [0.5, 1)")
-
-    def to_dict(self) -> dict:
-        return asdict(self)
-
-
-@dataclass(frozen=True)
-class EvalConfig:
-    """Start/goal pairs in opposite rooms, a step budget and a success radius, in pixels."""
-
-    n_pairs: int = 200
-    budget: int = 200
-    success_radius: float = 3.0
-    """An episode succeeds, and stops, once the agent is within this distance of the goal.
-    Larger than ``MAX_STEP``, so a full step cannot jump over the disc."""
-    seed: int = 1234
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -242,10 +223,6 @@ def _to_device(layout: Layout, raw: dict[str, np.ndarray], device: torch.device)
 # Agent.
 
 
-def default_device() -> torch.device:
-    return torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-
-
 class Agent:
     """A trained baseline: its networks, config and the layout it was trained on."""
 
@@ -373,7 +350,7 @@ def train(
     log: Callable[[dict], None] | None = None,
 ) -> TrainResult:
     """Train one baseline on ``data``; deterministic given ``config`` and ``data`` on CPU."""
-    device = default_device() if device is None else torch.device(device)
+    device = resolve_device("auto" if device is None else str(device))
     agent = Agent(config, data.layout, device)
     sampler = GoalSampler(data, np.random.default_rng(config.seed))
     opt = {k: torch.optim.Adam(m.parameters(), lr=config.lr) for k, m in agent.modules().items() if k != "target_critic"}
@@ -397,66 +374,3 @@ def train(
                 log(row)
     result.seconds = time.perf_counter() - start
     return result
-
-
-# Evaluation.
-
-
-def eval_pairs(layout: Layout, config: EvalConfig) -> tuple[np.ndarray, np.ndarray]:
-    """Starts and goals (n_pairs, 2): half start left, half start right, goal in the other room."""
-    rng = np.random.default_rng(config.seed)
-    n_left = config.n_pairs // 2
-    n_right = config.n_pairs - n_left
-    starts = np.concatenate([layout.sample_free(rng, n_left, room=-1), layout.sample_free(rng, n_right, room=1)])
-    goals = np.concatenate([layout.sample_free(rng, n_left, room=1), layout.sample_free(rng, n_right, room=-1)])
-    return starts, goals
-
-
-def evaluate(policy: Policy, layout: Layout, config: EvalConfig | None = None, return_paths: bool = False) -> dict:
-    """Run ``policy`` from every start/goal pair for at most ``config.budget`` steps.
-
-    All episodes advance together; an episode stops at its first step within
-    ``success_radius`` of the goal. Returns the success rate, mean steps to success and
-    final distances; with ``return_paths`` also the positions (n_pairs, budget + 1, 2).
-    """
-    config = config or EvalConfig()
-    starts, goals = eval_pairs(layout, config)
-    goal_frames = layout.render(goals)
-    pos = starts.copy()
-    done = np.linalg.norm(pos - goals, axis=-1) <= config.success_radius
-    steps_to_success = np.where(done, 0, -1)
-    paths = [pos.copy()]
-    for step in range(1, config.budget + 1):
-        if done.all():
-            paths.extend([pos.copy()] * (config.budget + 1 - step))
-            break
-        active = ~done
-        action = np.asarray(policy(layout.render(pos[active]), goal_frames[active]), dtype=np.float64)
-        if action.shape != (active.sum(), 2):
-            raise ValueError(f"policy returned shape {action.shape}, expected {(active.sum(), 2)}")
-        pos[active] = layout.step(pos[active], action)
-        reached = active & (np.linalg.norm(pos - goals, axis=-1) <= config.success_radius)
-        steps_to_success[reached] = step
-        done |= reached
-        paths.append(pos.copy())
-    final = np.linalg.norm(pos - goals, axis=-1)
-    out = {
-        "success_rate": float(done.mean()),
-        "n_pairs": int(config.n_pairs),
-        "mean_steps_success": float(steps_to_success[done].mean()) if done.any() else float("nan"),
-        "mean_final_distance": float(final.mean()),
-        "crossed_rate": float((layout.room(pos) == layout.room(goals)).mean()),
-        "eval_config": config.to_dict(),
-    }
-    if return_paths:
-        out["paths"] = np.stack(paths, axis=1)
-    return out
-
-
-def write_json(path: Path, obj: dict) -> None:
-    """Write JSON through a temporary file and a rename."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(obj, indent=2) + "\n")
-    os.replace(tmp, path)

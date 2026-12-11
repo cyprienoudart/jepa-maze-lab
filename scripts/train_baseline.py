@@ -1,4 +1,5 @@
-"""Train a goal-conditioned offline RL baseline (GCBC or GCIQL) and measure its success rate.
+"""Train a goal-conditioned offline RL baseline (GCBC or GCIQL) and measure its success rate
+on the planner's benchmark (:func:`jepa_maze_lab.plan.evaluate`, default :class:`EvalConfig`).
 
 Reads a dataset from $JEPA_MAZE_LAB_DATA/datasets/<dataset>, writes the checkpoint,
 the training curves and the evaluation to $JEPA_MAZE_LAB_DATA/baselines/<run>/, where
@@ -17,8 +18,9 @@ import subprocess
 import numpy as np
 
 from jepa_maze_lab import data_dir
-from jepa_maze_lab.baselines import METHODS, Agent, BaselineConfig, EvalConfig, evaluate, train, write_json
+from jepa_maze_lab.baselines import METHODS, Agent, BaselineConfig, train
 from jepa_maze_lab.data import Trajectories
+from jepa_maze_lab.plan import EvalConfig, evaluate, write_json
 
 
 def git_commit() -> str:
@@ -64,7 +66,7 @@ def main() -> None:
             agent, history, seconds = result.agent, result.history, result.seconds
             agent.save(out)
             write_json(out / "history.json", {"history": history})
-        metrics = evaluate(agent.act, data.layout, eval_cfg)
+        metrics = {k: v for k, v in evaluate(agent.act, data.layout, eval_cfg).items() if k != "paths"}
         row = {
             "seed": seed,
             "config": dataclasses.asdict(agent.config),
@@ -75,7 +77,11 @@ def main() -> None:
         }
         write_json(out / "eval.json", row)
         rows.append(row)
-        print(f"[seed {seed}] success {metrics['success_rate']:.3f}, final distance {metrics['mean_final_distance']:.2f}")
+        print(
+            f"[seed {seed}] success {metrics['success_rate']:.3f} (95 % CI {metrics['ci95'][0]:.3f}-{metrics['ci95'][1]:.3f}),"
+            f" cross {metrics['success_rate_cross']:.3f}, same room {metrics['success_rate_same_room']:.3f},"
+            f" final distance {metrics['mean_final_distance']:.2f}"
+        )
 
     rates = np.array([r["success_rate"] for r in rows])
     summary = {
@@ -85,6 +91,8 @@ def main() -> None:
         "success_rates": rates.tolist(),
         "success_mean": float(rates.mean()),
         "success_std": float(rates.std()),
+        "success_rates_cross": [r["success_rate_cross"] for r in rows],
+        "success_rates_same_room": [r["success_rate_same_room"] for r in rows],
         "commit": commit,
         "eval_config": eval_cfg.to_dict(),
     }

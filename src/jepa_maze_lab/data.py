@@ -8,6 +8,10 @@ length is uniform on ``[0, MAX_STEP]``. A *good* trajectory turns its heading by
 Mises angle (concentration ``kappa``) at every step, so it travels far; a *random* one
 draws a fresh uniform heading at every step, so it dithers in place. ``good_fraction``
 sets the mix (1.0 = PLDM's default data, 0.0 = uniform random policy).
+
+A dataset may mix layouts (PLDM, section 4.8, trains on several maze layouts):
+:func:`concat` joins datasets collected on different layouts, and every trajectory
+keeps the index of the part it came from, so its frames are rendered with its own walls.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from jepa_maze_lab.env import MAX_STEP, Layout
+from jepa_maze_lab.env import MAX_STEP, Layout, render
 
 TRAJECTORIES = "trajectories.npz"
 META = "meta.json"
@@ -62,23 +66,71 @@ class CollectConfig:
 
 @dataclass
 class Trajectories:
-    """``positions`` (N, T, 2) float32, ``actions`` (N, T-1, 2) float32, ``good`` (N,) bool."""
+    """``positions`` (N, T, 2) float32, ``actions`` (N, T-1, 2) float32, ``good`` (N,) bool.
+
+    ``configs`` holds one collection config per part (one part per layout, a single one
+    for a collected dataset) and ``part`` (N,) the part of each trajectory.
+    """
 
     positions: np.ndarray
     actions: np.ndarray
     good: np.ndarray
-    config: CollectConfig
+    configs: tuple[CollectConfig, ...]
+    part: np.ndarray
+
+    def __post_init__(self) -> None:
+        self.configs = tuple(self.configs)
+        self.part = np.asarray(self.part, dtype=np.int16)
+        if self.part.shape != self.good.shape:
+            raise ValueError("part must give one index per trajectory")
+        if len(self.part) and not 0 <= self.part.min() <= self.part.max() < len(self.configs):
+            raise ValueError("part indexes a missing config")
+        if len({c.layout.size for c in self.configs}) != 1:
+            raise ValueError("every part must have the same arena size")
+        self._walls = np.stack([c.layout.wall_image() for c in self.configs])
+
+    @classmethod
+    def single(cls, positions, actions, good, config: CollectConfig) -> Trajectories:
+        """A dataset collected on one layout."""
+        return cls(positions, actions, good, (config,), np.zeros(len(good), dtype=np.int16))
+
+    @property
+    def layouts(self) -> tuple[Layout, ...]:
+        return tuple(c.layout for c in self.configs)
+
+    @property
+    def config(self) -> CollectConfig:
+        """The collection config of a single-part dataset."""
+        if len(self.configs) != 1:
+            raise ValueError(f"the dataset has {len(self.configs)} parts: use configs")
+        return self.configs[0]
 
     @property
     def layout(self) -> Layout:
+        """The layout of a single-part dataset."""
         return self.config.layout
 
     def __len__(self) -> int:
         return len(self.positions)
 
+    def subset(self, index: np.ndarray) -> Trajectories:
+        """The trajectories at ``index``, with the same parts."""
+        return Trajectories(
+            self.positions[index], self.actions[index], self.good[index], self.configs, self.part[index]
+        )
+
+    def render(self, positions: np.ndarray, trajectory: np.ndarray) -> np.ndarray:
+        """Frames uint8 (..., 2, S, S) of ``positions`` (..., 2), each drawn with the walls of
+        the trajectory at the same place in ``trajectory`` (shape ``positions.shape[:-1]``)."""
+        return render(positions, self._walls[self.part[trajectory]])
+
     def crossed(self) -> np.ndarray:
         """(N,) bool: the trajectory reaches the room opposite to its start."""
-        return crossed(self.layout, self.positions)
+        out = np.zeros(len(self), dtype=bool)
+        for k, layout in enumerate(self.layouts):
+            mask = self.part == k
+            out[mask] = crossed(layout, self.positions[mask])
+        return out
 
     def stats(self) -> dict:
         n, t = self.positions.shape[:2]
@@ -88,11 +140,13 @@ class Trajectories:
             "transitions": int(n * (t - 1)),
             "good_fraction": float(self.good.mean()),
             "crossed_fraction": float(self.crossed().mean()),
+            "parts": len(self.configs),
         }
 
     def observations(self, index: int, start: int = 0, stop: int | None = None) -> np.ndarray:
         """Rendered frames of one trajectory, uint8 (stop - start, 2, size, size)."""
-        return self.layout.render(self.positions[index, start:stop])
+        pos = self.positions[index, start:stop]
+        return self.render(pos, np.full(pos.shape[:-1], index))
 
     def sample(self, rng: np.random.Generator, batch: int, length: int) -> dict[str, np.ndarray]:
         """Random sub-trajectories of ``length`` frames: ``obs`` uint8 (B, L, 2, H, W),
@@ -105,16 +159,17 @@ class Trajectories:
         steps = start[:, None] + np.arange(length)
         pos = self.positions[traj[:, None], steps]
         act = self.actions[traj[:, None], steps[:, :-1]]
-        return {"obs": self.layout.render(pos), "actions": act, "positions": pos}
+        obs = self.render(pos, np.broadcast_to(traj[:, None], steps.shape))
+        return {"obs": obs, "actions": act, "positions": pos}
 
     def save(self, directory: Path) -> None:
         """Write ``trajectories.npz`` and ``meta.json``, each through a temporary file and a rename."""
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         tmp = directory / f".{TRAJECTORIES}.tmp.npz"
-        np.savez(tmp, positions=self.positions, actions=self.actions, good=self.good)
+        np.savez(tmp, positions=self.positions, actions=self.actions, good=self.good, part=self.part)
         os.replace(tmp, directory / TRAJECTORIES)
-        meta = {"config": self.config.to_dict(), "stats": self.stats()}
+        meta = {"configs": [c.to_dict() for c in self.configs], "stats": self.stats()}
         tmp = directory / f".{META}.tmp"
         tmp.write_text(json.dumps(meta, indent=2) + "\n")
         os.replace(tmp, directory / META)
@@ -122,9 +177,43 @@ class Trajectories:
     @classmethod
     def load(cls, directory: Path) -> Trajectories:
         directory = Path(directory)
-        meta = json.loads((directory / META).read_text())
+        configs = read_configs(directory)
         with np.load(directory / TRAJECTORIES) as z:
-            return cls(z["positions"], z["actions"], z["good"], CollectConfig.from_dict(meta["config"]))
+            # Datasets written before parts existed have one part and no ``part`` array.
+            part = z["part"] if "part" in z.files else np.zeros(len(z["good"]), dtype=np.int16)
+            return cls(z["positions"], z["actions"], z["good"], configs, part)
+
+
+def read_configs(directory: Path) -> tuple[CollectConfig, ...]:
+    """The collection configs of a saved dataset, one per part, without loading its arrays.
+
+    ``meta.json`` lists them under ``configs``; datasets written before parts existed
+    hold a single one under ``config``.
+    """
+    meta = json.loads((Path(directory) / META).read_text())
+    raw = meta["configs"] if "configs" in meta else [meta["config"]]
+    return tuple(CollectConfig.from_dict(c) for c in raw)
+
+
+def concat(sets: list[Trajectories]) -> Trajectories:
+    """One dataset holding every trajectory of ``sets``, each keeping its own layout."""
+    if not sets:
+        raise ValueError("nothing to join")
+    lengths = {s.positions.shape[1] for s in sets}
+    if len(lengths) != 1:
+        raise ValueError("every dataset must have the same trajectory length")
+    configs, parts, offset = [], [], 0
+    for s in sets:
+        configs.extend(s.configs)
+        parts.append(s.part + offset)
+        offset += len(s.configs)
+    return Trajectories(
+        np.concatenate([s.positions for s in sets]),
+        np.concatenate([s.actions for s in sets]),
+        np.concatenate([s.good for s in sets]),
+        tuple(configs),
+        np.concatenate(parts),
+    )
 
 
 def crossed(layout: Layout, positions: np.ndarray) -> np.ndarray:
@@ -156,7 +245,7 @@ def collect(config: CollectConfig) -> Trajectories:
             pos[keep], act[keep] = p[stay], a[stay]
             filled[keep] = True
 
-    return Trajectories(pos.astype(np.float32), act.astype(np.float32), good, config)
+    return Trajectories.single(pos.astype(np.float32), act.astype(np.float32), good, config)
 
 
 def _rollout(config: CollectConfig, rng: np.random.Generator, good: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

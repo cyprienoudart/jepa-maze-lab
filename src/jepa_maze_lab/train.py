@@ -101,11 +101,7 @@ def split(traj: Trajectories, fraction: float, seed: int) -> tuple[Trajectories,
     if k >= n:
         raise ValueError("holdout_fraction leaves no training trajectory")
 
-    def subset(idx: np.ndarray) -> Trajectories:
-        idx = np.sort(idx)
-        return Trajectories(traj.positions[idx], traj.actions[idx], traj.good[idx], traj.config)
-
-    return subset(order[k:]), subset(order[:k])
+    return traj.subset(np.sort(order[k:])), traj.subset(np.sort(order[:k]))
 
 
 def _to_device(batch: dict[str, np.ndarray], device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:

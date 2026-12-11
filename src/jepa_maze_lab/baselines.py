@@ -16,7 +16,7 @@ method descriptions (Ghosh et al. 2019 for GCBC; Kostrikov et al. 2021 and Park 
   behaviour-cloning term weighted by ``alpha``).
 
 Every network sees the observation and the goal stacked along channels (early fusion)
-through the same small convolutional encoder.
+through its own copy of the world model's encoder (:class:`jepa_maze_lab.model.Encoder`).
 
 A policy is any function ``(obs, goal) -> action`` on batches: ``obs`` and ``goal`` are
 uint8 frames (B, 2, H, W) as :meth:`Layout.render` makes them, the action is (B, 2) in
@@ -42,6 +42,7 @@ from torch.nn import functional as F
 
 from jepa_maze_lab.data import Trajectories
 from jepa_maze_lab.env import MAX_STEP, Layout
+from jepa_maze_lab.model import Encoder, ModelConfig
 
 Policy = Callable[[np.ndarray, np.ndarray], np.ndarray]
 """``(obs uint8 (B, 2, H, W), goal uint8 (B, 2, H, W)) -> actions float (B, 2)``, in pixels."""
@@ -112,24 +113,16 @@ class EvalConfig:
 # Networks.
 
 
-class Encoder(nn.Module):
-    """Convolutional encoder of an observation and a goal stacked along channels, 64x64 input."""
+class GoalEncoder(nn.Module):
+    """The world model's encoder (:class:`jepa_maze_lab.model.Encoder`, same architecture as
+    PLDM's) on the observation and the goal stacked along channels; uint8 frames in."""
 
-    def __init__(self, in_channels: int = 4, out_dim: int = 256):
+    def __init__(self, out_dim: int = 256):
         super().__init__()
-        self.conv = nn.Sequential(
-            nn.Conv2d(in_channels, 16, 8, stride=4, padding=2),  # 16x16
-            nn.GELU(),
-            nn.Conv2d(16, 32, 4, stride=2, padding=1),  # 8x8
-            nn.GELU(),
-            nn.Conv2d(32, 32, 4, stride=2, padding=1),  # 4x4
-            nn.GELU(),
-            nn.Flatten(),
-        )
-        self.proj = nn.Sequential(nn.Linear(32 * 4 * 4, out_dim), nn.LayerNorm(out_dim), nn.GELU())
+        self.encoder = Encoder(ModelConfig(in_channels=4, embed_dim=out_dim))
 
     def forward(self, obs: torch.Tensor, goal: torch.Tensor) -> torch.Tensor:
-        return self.proj(self.conv(torch.cat([obs, goal], dim=1)))
+        return self.encoder(torch.cat([obs, goal], dim=1))
 
 
 def _mlp(in_dim: int, hidden: int, out_dim: int) -> nn.Sequential:
@@ -143,7 +136,7 @@ class Actor(nn.Module):
 
     def __init__(self, hidden: int = 256):
         super().__init__()
-        self.encoder = Encoder(out_dim=hidden)
+        self.encoder = GoalEncoder(out_dim=hidden)
         self.head = _mlp(hidden, hidden, 2)
 
     def forward(self, obs: torch.Tensor, goal: torch.Tensor) -> torch.Tensor:
@@ -155,7 +148,7 @@ class Value(nn.Module):
 
     def __init__(self, hidden: int = 256):
         super().__init__()
-        self.encoder = Encoder(out_dim=hidden)
+        self.encoder = GoalEncoder(out_dim=hidden)
         self.head = _mlp(hidden, hidden, 1)
 
     def forward(self, obs: torch.Tensor, goal: torch.Tensor) -> torch.Tensor:
@@ -167,7 +160,7 @@ class Critic(nn.Module):
 
     def __init__(self, hidden: int = 256):
         super().__init__()
-        self.encoder = Encoder(out_dim=hidden)
+        self.encoder = GoalEncoder(out_dim=hidden)
         self.heads = nn.ModuleList([_mlp(hidden + 2, hidden, 1) for _ in range(2)])
 
     def forward(self, obs: torch.Tensor, action: torch.Tensor, goal: torch.Tensor) -> torch.Tensor:
@@ -235,10 +228,10 @@ FRAME_KEYS = ("obs", "next_obs", "actor_goal", "value_goal")
 
 
 def _to_device(layout: Layout, raw: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
-    """Render every position entry in one call, move it as uint8 and scale to [0, 1] on ``device``."""
+    """Render every position entry in one call and move it to ``device`` as uint8 (the encoder scales it)."""
     keys = [k for k in FRAME_KEYS if k in raw]
     frames = torch.from_numpy(layout.render(np.concatenate([raw[k] for k in keys])))
-    frames = frames.to(device).float().div_(255.0).split([len(raw[k]) for k in keys])
+    frames = frames.to(device).split([len(raw[k]) for k in keys])
     out = dict(zip(keys, frames, strict=True))
     for k, v in raw.items():
         if k not in FRAME_KEYS:
@@ -278,8 +271,8 @@ class Agent:
     def act(self, obs: np.ndarray, goal: np.ndarray) -> np.ndarray:
         """The policy: uint8 frames (B, 2, H, W) and goals (B, 2, H, W) -> actions (B, 2) in pixels."""
         self.actor.eval()
-        o = torch.from_numpy(np.ascontiguousarray(obs)).to(self.device, torch.float32) / 255.0
-        g = torch.from_numpy(np.ascontiguousarray(goal)).to(self.device, torch.float32) / 255.0
+        o = torch.from_numpy(np.ascontiguousarray(obs, dtype=np.uint8)).to(self.device)
+        g = torch.from_numpy(np.ascontiguousarray(goal, dtype=np.uint8)).to(self.device)
         return self.actor(o, g).cpu().numpy().astype(np.float64) * MAX_STEP
 
     def save(self, directory: Path) -> None:

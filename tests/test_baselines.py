@@ -17,6 +17,7 @@ from jepa_maze_lab.baselines import (
 )
 from jepa_maze_lab.data import CollectConfig, collect
 from jepa_maze_lab.env import MAX_STEP, Layout
+from jepa_maze_lab.model import Encoder
 
 
 @pytest.fixture(scope="module")
@@ -49,12 +50,17 @@ def _oracle(layout: Layout):
 
 
 def test_networks_shapes():
-    obs = torch.rand(5, 2, 64, 64)
-    goal = torch.rand(5, 2, 64, 64)
+    obs = torch.randint(0, 256, (5, 2, 64, 64), dtype=torch.uint8)
+    goal = torch.randint(0, 256, (5, 2, 64, 64), dtype=torch.uint8)
     a = Actor()(obs, goal)
     assert a.shape == (5, 2) and a.abs().max() <= 1.0
     assert Value()(obs, goal).shape == (5,)
     assert Critic()(obs, a, goal).shape == (2, 5)
+
+
+def test_networks_share_the_world_model_encoder():
+    for net in (Actor(), Value(), Critic()):
+        assert isinstance(net.encoder.encoder, Encoder)
 
 
 def test_sampler_hindsight_goals(data):

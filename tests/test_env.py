@@ -137,6 +137,7 @@ def test_collection_shapes_and_consistency():
     assert t.positions.shape == (400, 91, 2) and t.actions.shape == (400, 90, 2)
     assert np.linalg.norm(t.actions, axis=-1).max() <= MAX_STEP + 1e-5
     assert t.layout.is_free(t.positions).all()
+    assert (t.layout.room(t.positions[:, 0]) != 0).all()  # every trajectory starts in a room
     # Replaying the stored actions gives back the stored positions.
     replay = t.layout.step(t.positions[:, :-1].astype(np.float64), t.actions)
     np.testing.assert_allclose(replay, t.positions[:, 1:], atol=1e-3)
@@ -155,6 +156,27 @@ def test_confine_keeps_every_trajectory_in_its_room():
     assert (rooms == rooms[:, :1]).all()
     assert not crossed(t.layout, t.positions).any()
     assert collect(small()).crossed().any()
+
+
+def test_default_data_crosses_the_door_as_often_as_pldm():
+    # PLDM's generator plans 60 % of its trajectories through the doorway, and about a
+    # third of the trajectories change rooms; plain von Mises walks barely reach 10 %.
+    assert 0.25 < collect(small()).stats()["crossed_fraction"] < 0.45
+    assert collect(small(door_fraction=0.0)).stats()["crossed_fraction"] < 0.15
+
+
+def test_door_trajectories_are_good_ones():
+    t = collect(small(good_fraction=0.0))
+    assert t.stats()["crossed_fraction"] < 0.1  # no good trajectory, so none planned through the door
+    with pytest.raises(ValueError):
+        small(door_fraction=1.5)
+
+
+def test_door_fraction_of_older_datasets_reads_as_zero():
+    d = small().to_dict()
+    del d["door_fraction"]
+    assert CollectConfig.from_dict(d).door_fraction == 0.0
+    assert CollectConfig.from_dict(small().to_dict()) == small()
 
 
 def test_other_door_position_is_used():

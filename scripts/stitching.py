@@ -57,11 +57,12 @@ trajectory, the shortest that still holds one training sequence (H = 16)."""
 LENGTHS = ("T91", "T65", "T33", "T17")
 METHODS = ("pldm", "gciql")
 PLAN = (
-    ("T91", 0), ("confined", 0), ("T17", 0), ("T65", 0), ("T33", 0),
-    ("T91", 1), ("confined", 1), ("T91", 2), ("confined", 2),
+    ("confined", 0), ("T17", 0), ("T65", 0), ("T33", 0),
+    ("confined", 1), ("confined", 2),
 )
-"""Cells (dataset, seed) in the order they run: one seed over the whole grid, then two
-more seeds on the corrected default data (T91) and on the confined data."""
+"""Cells (dataset, seed) in the order they run: one seed over the grid, then two more
+seeds on the confined data. T91 is the default data: its runs come from the baseline
+rerun on the corrected generator (3.13), so it is collected but not in the plan."""
 
 
 def dataset_dir(prefix: str, name: str) -> Path:

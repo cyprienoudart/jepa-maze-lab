@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -142,3 +143,15 @@ def test_summary_writes_the_figure(tmp_path):
     assert out["quality"]["quality-0"]["pldm"]["mean"] == 0.6 and out["size"]["default"]["pldm"]["mean"] == 0.8
     assert (tmp_path / "eval" / "sweep" / "data_sweep.png").exists()
     assert (tmp_path / "eval" / "sweep" / "summary.json").exists()
+
+
+def test_dataset_made_by_another_generator_is_refused(tmp_path):
+    s = tiny(tmp_path)
+    cell = sweep.Cell(sweep.Point("size", 400), "pldm", 0)
+    expected = cell.point.collect_config(0)
+    assert expected.door_fraction == 0.6  # PLDM's cross_wall_rate, from the generator's defaults
+    sweep.collect(replace(expected, door_fraction=0.0)).save(tmp_path / "datasets" / cell.point.dataset(0))
+    with pytest.raises(ValueError, match="collected with"):
+        sweep.dataset(cell, s)
+    fresh = sweep.Cell(sweep.Point("size", 400), "pldm", 1)
+    assert sweep.dataset(fresh, s).config == fresh.point.collect_config(1)

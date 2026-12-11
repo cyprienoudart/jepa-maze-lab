@@ -192,11 +192,17 @@ def is_done(cell: Cell, s: Settings) -> bool:
 
 
 def dataset(cell: Cell, s: Settings) -> Trajectories:
-    """Load the cell's dataset, collecting it first if it does not exist."""
+    """Load the cell's dataset, collecting it first if it does not exist. A dataset on
+    disk made by another config (for instance by the generator before PLDM's door
+    trajectories) is refused rather than trained on."""
     folder = s.root / "datasets" / cell.point.dataset(cell.seed)
+    expected = cell.point.collect_config(cell.seed)
     if not (folder / META).exists():
-        collect(cell.point.collect_config(cell.seed)).save(folder)
-    return Trajectories.load(folder)
+        collect(expected).save(folder)
+    traj = Trajectories.load(folder)
+    if traj.config != expected:
+        raise ValueError(f"{folder} was collected with {traj.config}, the sweep expects {expected}")
+    return traj
 
 
 SUMMARY_KEYS = ("successes", "n_pairs", "success_rate", "ci95", "success_rate_cross", "success_rate_same_room",

@@ -177,8 +177,18 @@ def free_memory() -> None:
         torch.mps.empty_cache()
 
 
+def anchor_reusable(cell: Cell, s: Settings) -> bool:
+    """An anchor cell measured by an earlier task counts only if it was measured after the
+    default dataset was last collected: a result older than its data was measured on
+    other data (for instance before a fix of the generator), and is trained again here."""
+    if cell.point != ANCHOR or not s.anchor_source(cell).exists():
+        return False
+    meta = s.root / "datasets" / ANCHOR.dataset(cell.seed) / META
+    return not meta.exists() or s.anchor_source(cell).stat().st_mtime >= meta.stat().st_mtime
+
+
 def is_done(cell: Cell, s: Settings) -> bool:
-    return s.eval_path(cell).exists() or (cell.point == ANCHOR and s.anchor_source(cell).exists())
+    return s.eval_path(cell).exists() or anchor_reusable(cell, s)
 
 
 def dataset(cell: Cell, s: Settings) -> Trajectories:
@@ -208,7 +218,7 @@ def load_record(cell: Cell, s: Settings) -> dict | None:
     """The record of a finished cell (this sweep's, or the anchor's earlier one), else None."""
     if s.eval_path(cell).exists():
         return json.loads(s.eval_path(cell).read_text())
-    if cell.point == ANCHOR and s.anchor_source(cell).exists():
+    if anchor_reusable(cell, s):
         return anchor_record(cell, s)
     return None
 

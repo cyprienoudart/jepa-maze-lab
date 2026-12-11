@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -83,6 +84,19 @@ def test_anchor_reuses_earlier_measures(tmp_path):
     assert rec["source"].endswith("full-s1.json")
     assert sweep.run_cell(gciql, s)["success_rate"] == 0.5
     assert not (tmp_path / "eval" / "sweep").exists()  # nothing trained, nothing written
+
+
+def test_anchor_measured_before_its_dataset_is_not_reused(tmp_path):
+    s = tiny(tmp_path)
+    cell = sweep.Cell(sweep.ANCHOR, "gciql", 0)
+    source = tmp_path / "baselines" / "default-gciql-s0" / "eval.json"
+    write_json(source, {**record("x", "x", 0, 5), "ci95": [0.2, 0.8], "mean_final_distance": 9.0})
+    meta = tmp_path / "datasets" / "default" / "meta.json"
+    write_json(meta, {})
+    os.utime(source, (1_000, 1_000))  # measured before the dataset was collected again
+    assert not sweep.is_done(cell, s) and sweep.load_record(cell, s) is None
+    os.utime(meta, (500, 500))  # dataset older than the result: reusable
+    assert sweep.is_done(cell, s) and sweep.load_record(cell, s)["success_rate"] == 0.5
 
 
 @pytest.mark.parametrize("method", ["pldm", "gciql"])

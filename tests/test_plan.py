@@ -154,13 +154,15 @@ def test_evaluate_keeps_a_stateful_policy_aligned():
     assert calls[0] == 6 and calls[-1] < 6
 
 
-def test_chunked_rollout_matches_one_pass():
-    """The chunk bound counts predicted steps, so it only splits the work."""
+def test_grouped_costs_match_one_pass():
+    """The memory bound only splits the episodes into groups; costs are unchanged."""
     torch.manual_seed(0)
     model = WorldModel(ModelConfig(channels=(4, 8), blocks=1, embed_dim=16, idm_hidden=8)).eval()
-    z0, actions = torch.randn(3, 16), torch.rand(3, 10, 8, 2) - 0.5
+    z0, target, actions = torch.randn(3, 16), torch.randn(3, 16), torch.rand(3, 10, 8, 2) - 0.5
     with torch.no_grad():
-        whole = MPPIPlanner(model, MPPIConfig(horizon=8, samples=10))._rollout(z0, actions)
-        split = MPPIPlanner(model, MPPIConfig(horizon=8, samples=10, chunk_steps=8 * 7))._rollout(z0, actions)
-    assert whole.shape == (3, 10, 8, 16)
-    assert torch.allclose(whole, split, atol=1e-6)
+        whole = MPPIPlanner(model, MPPIConfig(horizon=8, samples=10))._costs(z0, actions, target)
+        grouped = MPPIPlanner(model, MPPIConfig(horizon=8, samples=10, chunk_steps=80))._costs(z0, actions, target)
+        direct = goal_distance(model.rollout(z0.repeat_interleave(10, 0), actions.reshape(30, 8, 2) * MAX_STEP)
+                               .reshape(3, 10, 8, 16), target)
+    assert whole.shape == (3, 10)
+    assert torch.allclose(whole, grouped, atol=1e-6) and torch.allclose(whole, direct, atol=1e-6)

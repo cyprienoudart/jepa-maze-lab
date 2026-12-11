@@ -83,8 +83,8 @@ class MPPIConfig:
     temperature: float = 0.02
     """MPPI temperature, applied to costs rescaled to [0, 1] within each episode."""
     chunk_steps: int = 256_000
-    """Most predicted steps (rollouts x horizon) sent to the predictor at once; memory
-    grows with both, so the bound holds whatever the horizon."""
+    """Most predicted steps (rollouts x horizon) held in memory at once: episodes are
+    unrolled and scored in groups under this bound (at least one episode per group)."""
     seed: int = 0
 
     def to_dict(self) -> dict:
@@ -148,21 +148,26 @@ class MPPIPlanner:
         noise = torch.randn(e, n, h, 2, generator=self.generator) * c.noise_std
         noise[:, 0] = 0.0  # keep the nominal plan among the candidates
         actions = clip_norm(plan[:, None] + noise.to(self.device))
-        costs = self.cost(self._rollout(z0, actions), target)  # (E, N)
+        costs = self._costs(z0, actions, target)  # (E, N)
         lo = costs.min(dim=1, keepdim=True).values
         hi = costs.max(dim=1, keepdim=True).values
         scaled = (costs - lo) / (hi - lo).clamp_min(1e-12)
         weights = torch.softmax(-scaled / c.temperature, dim=1)
         return clip_norm((weights[:, :, None, None] * actions).sum(dim=1))
 
-    def _rollout(self, z0: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
-        """Predicted embeddings (E, N, H, D) for ``actions`` (E, N, H, 2), in chunks."""
+    def _costs(self, z0: torch.Tensor, actions: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """Costs (E, N) of ``actions`` (E, N, H, 2), unrolled and scored by groups of
+        episodes, so only one group's predictions (G, N, H, D) live at a time."""
         e, n, h, _ = actions.shape
-        flat_z = z0[:, None].expand(e, n, -1).reshape(e * n, -1)
-        flat_a = actions.reshape(e * n, h, 2) * MAX_STEP
-        chunk = max(1, self.config.chunk_steps // h)
-        out = [self.model.rollout(flat_z[i : i + chunk], flat_a[i : i + chunk]) for i in range(0, e * n, chunk)]
-        return torch.cat(out).reshape(e, n, h, -1)
+        group = max(1, self.config.chunk_steps // (n * h))
+        out = []
+        for i in range(0, e, group):
+            a = actions[i : i + group]
+            g = len(a)
+            z = z0[i : i + group, None].expand(g, n, -1).reshape(g * n, -1)
+            pred = self.model.rollout(z, a.reshape(g * n, h, 2) * MAX_STEP)
+            out.append(self.cost(pred.reshape(g, n, h, -1), target[i : i + group]))
+        return torch.cat(out)
 
 
 class RandomPolicy:

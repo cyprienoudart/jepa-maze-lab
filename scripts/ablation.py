@@ -180,10 +180,11 @@ def draw(summary: dict, path: Path) -> None:
         x[[p is not None for p in paper]] + 0.2, [p[0] for p in paper if p], 0.4,
         yerr=[p[1] for p in paper if p], capsize=3, color="tab:orange", label="PLDM, appendix D.1.2",
     )
-    ax.set_ylim(0, 1.05)
+    ax.set_ylim(0, 1.2)
+    ax.set_yticks(np.linspace(0, 1, 6))
     ax.set_ylabel("success rate")
-    ax.set_title("Goal reaching, Two-Rooms", fontsize=10)
-    ax.legend(fontsize=8, loc="upper right")
+    ax.set_title("Goal reaching, Two-Rooms (paper's idm bar: its omega = 0 row)", fontsize=10)
+    ax.legend(fontsize=8, loc="upper center", ncol=2)
     for ax, key, label, log in (
         (axes[1], "std", "embedding std (mean over dims)", True),
         (axes[2], "rankme", "effective rank (RankMe)", False),

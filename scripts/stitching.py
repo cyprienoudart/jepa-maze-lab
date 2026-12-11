@@ -217,9 +217,32 @@ def figure(rows: list[dict], path: Path) -> None:
     os.replace(tmp, path)
 
 
+def baseline_records(name: str = "T91") -> list[dict]:
+    """The default-data results of the baseline rerun (3.13), as records of dataset ``name``:
+    PLDM from ``eval/plan/pldm.json``, GCIQL from ``baselines/default-gciql-s<seed>/eval.json``.
+    The default dataset is T91 (same config and seed as ``stitching-T91``)."""
+    root = data_dir()
+    meta = root / "datasets" / "default" / "meta.json"
+    if not meta.exists():
+        return []
+    stats = json.loads(meta.read_text())["stats"]
+    out = []
+    pldm = root / "eval" / "plan" / "pldm.json"
+    if pldm.exists():
+        r = json.loads(pldm.read_text())
+        seed = r["model"]["train_config"]["seed"]
+        out.append({**r, "dataset": name, "method": "pldm", "seed": seed, "data": stats})
+    for path in sorted((root / "baselines").glob("default-gciql-s*/eval.json")):
+        r = json.loads(path.read_text())
+        out.append({**r, "dataset": name, "method": "gciql", "seed": r["seed"], "data": stats})
+    return out
+
+
 def report(prefix: str) -> dict:
     out_dir = data_dir() / "eval" / prefix
     records = [json.loads(p.read_text()) for p in sorted(out_dir.glob("*-s*.json"))]
+    if not any(r["dataset"] == "T91" for r in records):
+        records += baseline_records()
     rows = summarize(records)
     summary = {"rows": rows, "records": len(records), "commit": commit()}
     write_json(out_dir / "summary.json", summary)

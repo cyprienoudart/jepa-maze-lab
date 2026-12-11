@@ -3,11 +3,18 @@
 A dataset stores positions and commanded actions only; observations are rendered on the
 fly by :meth:`Layout.render`, because 3M rendered frames would take about 25 GB.
 
-Collection: a random start in the free space, then at every step a displacement whose
-length is uniform on ``[0, MAX_STEP]``. A *good* trajectory turns its heading by a von
-Mises angle (concentration ``kappa``) at every step, so it travels far; a *random* one
-draws a fresh uniform heading at every step, so it dithers in place. ``good_fraction``
-sets the mix (1.0 = PLDM's default data, 0.0 = uniform random policy).
+Collection: a start in the free space, then at every step a displacement whose length is
+uniform on ``[0, MAX_STEP]``. A *good* trajectory turns its heading by a von Mises angle
+(concentration ``kappa``) at every step, so it travels far; a *random* one draws a fresh
+uniform heading at every step, so it dithers in place. ``good_fraction`` sets the mix
+(1.0 = PLDM's default data, 0.0 = uniform random policy).
+
+As in PLDM's official generator (``cross_wall_rate`` in ``pldm_envs/wall``), a share
+``door_fraction`` of the good trajectories is built around the door: a point drawn in
+the doorway, a random step at which the trajectory is planned to be there, and two von
+Mises walks leaving it on either side, the start being placed so the planned path goes
+through that point. Walls still stop the agent, so only about half of them actually
+pass; without them barely one trajectory in ten would change rooms.
 
 A dataset may mix layouts (PLDM, section 4.8, trains on several maze layouts):
 :func:`concat` joins datasets collected on different layouts, and every trajectory
@@ -39,6 +46,9 @@ class CollectConfig:
     """Positions per trajectory (``length - 1`` actions)."""
     good_fraction: float = 1.0
     kappa: float = 5.0
+    door_fraction: float = 0.6
+    """Share of the good trajectories planned through a point of the doorway (PLDM's
+    ``cross_wall_rate``, 0.6 in its Two-Rooms configs)."""
     confine: bool = False
     """Keep only trajectories that never leave their starting room (rejection sampling)."""
     seed: int = 0
@@ -49,6 +59,8 @@ class CollectConfig:
             raise ValueError("length must be at least 2")
         if not 0.0 <= self.good_fraction <= 1.0:
             raise ValueError("good_fraction must be in [0, 1]")
+        if not 0.0 <= self.door_fraction <= 1.0:
+            raise ValueError("door_fraction must be in [0, 1]")
         if self.n_transitions < self.length - 1:
             raise ValueError("n_transitions must cover at least one trajectory")
 
@@ -61,7 +73,8 @@ class CollectConfig:
 
     @classmethod
     def from_dict(cls, d: dict) -> CollectConfig:
-        return cls(**{**d, "layout": Layout(**d["layout"])})
+        # Datasets saved before door_fraction existed were collected without door trajectories.
+        return cls(**{"door_fraction": 0.0, **d, "layout": Layout(**d["layout"])})
 
 
 @dataclass
@@ -229,16 +242,19 @@ def collect(config: CollectConfig) -> Trajectories:
     good = np.zeros(n, dtype=bool)
     good[: round(config.good_fraction * n)] = True
     good = rng.permutation(good)
+    door = np.zeros(n, dtype=bool)
+    good_idx = np.flatnonzero(good)
+    door[rng.permutation(good_idx)[: round(config.door_fraction * len(good_idx))]] = True
 
     if not config.confine:
-        pos, act = _rollout(config, rng, good)
+        pos, act = _rollout(config, rng, good, door)
     else:
         pos = np.empty((n, config.length, 2))
         act = np.empty((n, config.length - 1, 2))
         filled = np.zeros(n, dtype=bool)
         while not filled.all():
             todo = np.flatnonzero(~filled)
-            p, a = _rollout(config, rng, good[todo])
+            p, a = _rollout(config, rng, good[todo], door[todo])
             rooms = config.layout.room(p)
             stay = (rooms == rooms[:, :1]).all(axis=1)
             keep = todo[stay]
@@ -248,20 +264,90 @@ def collect(config: CollectConfig) -> Trajectories:
     return Trajectories.single(pos.astype(np.float32), act.astype(np.float32), good, config)
 
 
-def _rollout(config: CollectConfig, rng: np.random.Generator, good: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """One batch of trajectories, ``good[i]`` choosing the policy of trajectory ``i``."""
+def _rollout(
+    config: CollectConfig, rng: np.random.Generator, good: np.ndarray, door: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """One batch of trajectories: ``good[i]`` chooses the policy of trajectory ``i``, and
+    ``door[i]`` (a subset of ``good``) plans it through the doorway."""
     n, steps = len(good), config.length - 1
-    pos = np.empty((n, config.length, 2))
-    pos[:, 0] = config.layout.sample_free(rng, n)
-
-    turns = rng.vonmises(0.0, config.kappa, (n, steps))
-    turns[:, 0] = 0.0
-    heading_good = rng.uniform(0.0, 2 * np.pi, n)[:, None] + np.cumsum(turns, axis=1)
+    start = config.layout.sample_free(rng, n)
+    heading_good = rng.uniform(0.0, 2 * np.pi, n)[:, None] + _turns(config, rng, n)
     heading_random = rng.uniform(0.0, 2 * np.pi, (n, steps))
     heading = np.where(good[:, None], heading_good, heading_random)
-    norm = rng.uniform(0.0, MAX_STEP, (n, steps))
-    act = np.stack([np.cos(heading), np.sin(heading)], axis=-1) * norm[..., None]
+    act = _displacements(rng, heading)
+    if door.any():
+        start[door], act[door] = _door_plans(config, rng, int(door.sum()))
 
+    pos = np.empty((n, config.length, 2))
+    pos[:, 0] = start
     for t in range(steps):
         pos[:, t + 1] = config.layout.step(pos[:, t], act[:, t])
     return pos, act
+
+
+def _turns(config: CollectConfig, rng: np.random.Generator, n: int) -> np.ndarray:
+    """Cumulated von Mises heading changes (n, steps), the first one zero."""
+    turns = rng.vonmises(0.0, config.kappa, (n, config.length - 1))
+    turns[:, 0] = 0.0
+    return np.cumsum(turns, axis=1)
+
+
+def _displacements(rng: np.random.Generator, heading: np.ndarray) -> np.ndarray:
+    """Actions along ``heading`` (..., steps) with lengths uniform on [0, MAX_STEP]."""
+    norm = rng.uniform(0.0, MAX_STEP, heading.shape)
+    return np.stack([np.cos(heading), np.sin(heading)], axis=-1) * norm[..., None]
+
+
+def _door_plans(config: CollectConfig, rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Starts (n, 2) and actions (n, steps, 2) of trajectories planned through the doorway.
+
+    A point is drawn in the doorway (across the wall's width, and along the door from a
+    normal of std 1.4 px truncated to the door, as PLDM does), with a step ``k`` uniform
+    in ``[0, steps]``. The trajectory crosses the wall in a direction drawn within 45
+    degrees of the wall's normal, either way: a von Mises walk leaves the point forwards
+    from step ``k``, another one backwards, which, reversed, gives the ``k`` actions that
+    lead to it. The start is where those ``k`` actions come from, clamped to the arena;
+    a start that is not inside a room (in a wall or in the doorway) is drawn again, so
+    every trajectory starts in a room as with :meth:`Layout.sample_free`.
+    """
+    lay, steps = config.layout, config.length - 1
+    start = np.empty((n, 2))
+    act = np.empty((n, steps, 2))
+    lo, hi = lay.free_box
+    todo = np.arange(n)
+    while len(todo):
+        m = len(todo)
+        half_wall, half_door = lay.wall_width // 2, lay.door_width // 2
+        x = rng.uniform(lay.wall_x - half_wall, lay.wall_x + half_wall, m)
+        y = _truncated_normal(rng, lay.door_y, 1.4, half_door, m)
+        k = rng.integers(0, steps + 1, m)
+        cross = rng.choice([0.0, np.pi], m) + rng.uniform(-np.pi / 4, np.pi / 4, m)
+        forward = _displacements(rng, cross[:, None] + _turns(config, rng, m))
+        backward = _displacements(rng, cross[:, None] + np.pi + _turns(config, rng, m))
+        # Action j is -backward[k - 1 - j] before the door (j < k), forward[j - k] after.
+        j = np.arange(steps)[None, :]
+        before = j < k[:, None]
+        rows = np.arange(m)[:, None]
+        a = np.where(
+            before[..., None],
+            -backward[rows, np.clip(k[:, None] - 1 - j, 0, steps - 1)],
+            forward[rows, np.clip(j - k[:, None], 0, steps - 1)],
+        )
+        s = np.stack([x, y], axis=-1) - (a * before[..., None]).sum(axis=1)
+        s = np.clip(s, lo, hi)
+        ok = lay.is_free(s) & (lay.room(s) != 0)
+        start[todo[ok]], act[todo[ok]] = s[ok], a[ok]
+        todo = todo[~ok]
+    return start, act
+
+
+def _truncated_normal(rng: np.random.Generator, mean: float, std: float, half_width: float, n: int) -> np.ndarray:
+    """``n`` draws of a normal truncated to ``[mean - half_width, mean + half_width]``."""
+    out = np.empty(n)
+    todo = np.arange(n)
+    while len(todo):
+        v = rng.normal(mean, std, len(todo))
+        ok = np.abs(v - mean) <= half_width
+        out[todo[ok]] = v[ok]
+        todo = todo[~ok]
+    return out

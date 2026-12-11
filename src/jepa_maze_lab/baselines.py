@@ -1,4 +1,4 @@
-"""Goal-conditioned offline RL baselines: GCBC and GCIQL, and a minimal success-rate evaluator.
+"""Goal-conditioned offline RL baselines: GCBC and GCIQL, trained on reward-free offline data.
 
 PLDM (Sobal et al. 2025, section 4 and appendix J.1.1) compares planning in a learned
 world model with model-free goal-conditioned offline RL trained on the same reward-free

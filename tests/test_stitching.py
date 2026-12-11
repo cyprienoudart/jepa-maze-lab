@@ -1,0 +1,57 @@
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "stitching.py"
+spec = importlib.util.spec_from_file_location("stitching", SCRIPT)
+stitching = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stitching)
+
+
+def test_datasets_hold_the_same_number_of_transitions():
+    for name, cfg in stitching.DATASETS.items():
+        transitions = cfg.n_trajectories * (cfg.length - 1)
+        assert 3_000_000 <= transitions < 3_000_000 + cfg.length, name
+        assert cfg.length - 1 >= 16, name  # one training sequence (H = 16) fits
+    assert [stitching.DATASETS[n].length for n in stitching.LENGTHS] == [91, 65, 33, 17]
+    assert stitching.DATASETS["confined"].confine
+    assert all(n in stitching.DATASETS for n, _ in stitching.PLAN)
+
+
+def test_parse_cells():
+    assert stitching.parse_cells(["T17:2", "confined:0"]) == [("T17", 2), ("confined", 0)]
+    assert stitching.parse_cells(None) == list(stitching.PLAN)
+    with pytest.raises(SystemExit):
+        stitching.parse_cells(["T12:0"])
+
+
+def test_summarize_averages_over_seeds():
+    def rec(name, method, seed, rate):
+        return {"dataset": name, "method": method, "seed": seed, "data": {"crossed_fraction": 0.3, "length": 91},
+                "success_rate": rate, "success_rate_cross": rate / 2, "success_rate_same_room": 1.0}
+
+    rows = stitching.summarize([rec("T91", "pldm", 1, 0.8), rec("T91", "pldm", 0, 0.6), rec("T17", "gciql", 0, 0.2)])
+    assert [(r["dataset"], r["method"]) for r in rows] == [("T91", "pldm"), ("T17", "gciql")]
+    assert rows[0]["seeds"] == [0, 1]
+    assert rows[0]["success_rate_mean"] == pytest.approx(0.7)
+    assert rows[0]["success_rate_cross_std"] == pytest.approx(0.05)
+
+
+def test_pipeline_end_to_end_and_resumes(monkeypatch, tmp_path):
+    monkeypatch.setenv("JEPA_MAZE_LAB_DATA", str(tmp_path))
+    stats = stitching.collect_datasets("t", ["T17", "confined"], transitions=1800)
+    assert stats[1]["crossed_fraction"] == 0.0
+    eval_cfg = stitching.EvalConfig(n_pairs=2, budget=2)
+    cells = [("T17", 0), ("confined", 0)]
+    stitching.run("t", cells, "cpu", eval_cfg, pldm_steps=2, baseline_steps=2, max_minutes=None)
+    paths = [stitching.eval_path("t", n, m, s) for n, s in cells for m in stitching.METHODS]
+    assert all(p.exists() for p in paths)
+    first = paths[0].stat().st_mtime_ns
+    stitching.run("t", cells, "cpu", eval_cfg, pldm_steps=2, baseline_steps=2, max_minutes=None)
+    assert paths[0].stat().st_mtime_ns == first  # finished pieces are skipped
+    summary = stitching.report("t")
+    assert summary["records"] == 4 and len(summary["rows"]) == 4
+    assert (tmp_path / "eval" / "t" / "figure.png").exists()
+    assert json.loads(paths[0].read_text())["model"]["train_config"]["dataset"] == "t-T17"

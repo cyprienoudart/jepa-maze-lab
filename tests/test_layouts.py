@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from jepa_maze_lab.baselines import Agent, BaselineConfig, GoalSampler, _to_device
-from jepa_maze_lab.data import META, CollectConfig, Trajectories, collect, concat
+from jepa_maze_lab.data import META, CollectConfig, Trajectories, collect, concat, dataset_layout
 from jepa_maze_lab.env import Layout
 from jepa_maze_lab.plan import EvalConfig, MPPIConfig
 from jepa_maze_lab.train import split
@@ -91,6 +91,26 @@ def test_agent_checkpoint_keeps_its_layouts(tmp_path):
     state["layout"] = state.pop("layouts")[0]
     torch.save(state, tmp_path / "agent.pt")
     assert Agent.load(tmp_path).layouts == (A,)
+
+
+def test_saved_datasets_give_their_layout_to_every_reader(tmp_path, monkeypatch):
+    # Trajectories.save writes ``configs``; the ablation summary used to read ``config``.
+    root = tmp_path / "data"
+    collect(CollectConfig(n_transitions=300, length=31, seed=1, layout=B)).save(root / "datasets" / "one")
+    assert dataset_layout(root / "datasets" / "one") == B
+    concat([collect(CollectConfig(n_transitions=300, length=31, seed=s, layout=lay)) for s, lay in enumerate((A, B))]).save(
+        root / "datasets" / "mixed"
+    )
+    with pytest.raises(ValueError):
+        dataset_layout(root / "datasets" / "mixed")
+    spec = importlib.util.spec_from_file_location("ablation_script", Path(__file__).parents[1] / "scripts" / "ablation.py")
+    ablation = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = ablation
+    spec.loader.exec_module(ablation)
+    monkeypatch.setenv("JEPA_MAZE_LAB_DATA", str(root))
+    monkeypatch.setattr(sys, "argv", ["ablation.py", "--summary-only", "--dataset", "one", "--out", "abl"])
+    ablation.main()
+    assert (root / "eval" / "abl" / "summary.json").exists()
 
 
 # The experiment's layouts.

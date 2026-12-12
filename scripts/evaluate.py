@@ -26,7 +26,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from jepa_maze_lab import data_dir  # noqa: E402
-from jepa_maze_lab.data import read_configs  # noqa: E402
+from jepa_maze_lab.data import dataset_layout as read_layout  # noqa: E402
 from jepa_maze_lab.env import Layout  # noqa: E402
 from jepa_maze_lab.plan import EvalConfig, MPPIConfig, MPPIPlanner, RandomPolicy, evaluate, write_json  # noqa: E402
 from jepa_maze_lab.train import load_run, resolve_device  # noqa: E402
@@ -136,10 +136,7 @@ def main() -> None:
 
 def dataset_layout(dataset: str) -> Layout:
     """The layout of a single-layout dataset under ``$JEPA_MAZE_LAB_DATA/datasets``."""
-    configs = read_configs(data_dir() / "datasets" / dataset)
-    if len(configs) != 1:
-        raise SystemExit(f"dataset {dataset} mixes {len(configs)} layouts: evaluate it with scripts/layouts.py")
-    return configs[0].layout
+    return read_layout(data_dir() / "datasets" / dataset)
 
 
 if __name__ == "__main__":

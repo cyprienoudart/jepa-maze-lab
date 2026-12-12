@@ -208,6 +208,14 @@ def read_configs(directory: Path) -> tuple[CollectConfig, ...]:
     return tuple(CollectConfig.from_dict(c) for c in raw)
 
 
+def dataset_layout(directory: Path) -> Layout:
+    """The layout of a saved single-layout dataset, read from ``meta.json`` alone."""
+    configs = read_configs(directory)
+    if len(configs) != 1:
+        raise ValueError(f"{directory} mixes {len(configs)} layouts: no single layout")
+    return configs[0].layout
+
+
 def concat(sets: list[Trajectories]) -> Trajectories:
     """One dataset holding every trajectory of ``sets``, each keeping its own layout."""
     if not sets:

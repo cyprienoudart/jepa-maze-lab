@@ -277,7 +277,7 @@ def draw(summary: dict, path: Path) -> None:
         left.axhline(summary["gciql_random"], color="tab:orange", ls="--", label="GCIQL, random data (3.6)")
     left.set_ylim(0, 1)
     left.set_ylabel("success rate (100 pairs)")
-    left.legend(fontsize=7, loc="center right")
+    left.legend(fontsize=7, loc="lower right")
 
     colours = {"1": "tab:gray", "4": "tab:green", "16": "tab:purple"}
     probes = summary["probes"]
@@ -292,8 +292,11 @@ def draw(summary: dict, path: Path) -> None:
     right.set_ylim(0, 1.1)
     right.set_ylabel("action sensitivity (predicted / true spread)")
     right.legend(fontsize=7, title="dotted: default data (3.5); square: 3.6", title_fontsize=7, loc="lower right")
+    ticks = [500, 1000, 2000, 5000, 10_000, 20_000, 30_000]
     for ax in (left, right):
         ax.set_xscale("log")
+        ax.set_xticks(ticks, [f"{t / 1000:g}k" for t in ticks])
+        ax.minorticks_off()
         ax.set_xlabel("training steps (batch 64, horizon 16)")
         ax.grid(alpha=0.3)
     fig.suptitle("PLDM on random Two-Rooms data: longer training, success and use of the action", fontsize=10)

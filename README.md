@@ -1,8 +1,10 @@
 # jepa-maze-lab
 
-A small, from-scratch reproduction of **PLDM** (Planning with Latent Dynamics Models): learn an action-conditioned JEPA world model from reward-free offline trajectories, then plan in its latent space to reach goals in a maze.
+> **This repository is an independent re-work / reproduction of PLDM (Sobal et al.).** It is not affiliated with the authors of the paper. The final deck, a text summary of it and the paper itself (CC BY 4.0) are in [`presentation/`](presentation/).
+>
+> - Vlad Sobal, Wancong Zhang, Kyunghyun Cho, Randall Balestriero, Tim G. J. Rudner, Yann LeCun. *Learning from Reward-Free Offline Data: A Case for Planning with Latent Dynamics Models*. arXiv:2502.14819, 2025. <https://arxiv.org/abs/2502.14819>
 
-> Work in progress. The setup (rules, CI, tooling) is in place; the environment, model and planner come next, one task and one pull request at a time.
+A small, from-scratch reproduction of **PLDM** (Planning with Latent Dynamics Models): learn an action-conditioned JEPA world model from reward-free offline trajectories, then plan in its latent space to reach goals in a maze.
 
 ## Paper
 

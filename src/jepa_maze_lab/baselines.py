@@ -160,7 +160,9 @@ class GoalSampler:
     """Draws (frame, action, next frame, goal) batches from a :class:`Trajectories` set.
 
     Frames are indexed by (trajectory, time); the last frame of a trajectory has no action,
-    so transitions start at times ``0 .. T-2``. Goals are rendered from stored positions.
+    so transitions start at times ``0 .. T-2``. Goals are rendered from stored positions,
+    with the walls of the sampled trajectory: on a dataset that mixes layouts, a goal
+    drawn from another trajectory is a position in the current layout, as at test time.
     """
 
     def __init__(self, data: Trajectories, rng: np.random.Generator):
@@ -192,7 +194,7 @@ class GoalSampler:
         traj = self.rng.integers(0, self.n, batch)
         t = self.rng.integers(0, self.t - 1, batch)
         pos = self.data.positions
-        out = {"obs": pos[traj, t], "actions": self.data.actions[traj, t] / MAX_STEP}
+        out = {"traj": traj, "obs": pos[traj, t], "actions": self.data.actions[traj, t] / MAX_STEP}
         a_traj, a_t = self._goals(traj, t, 0.0, config.actor_p_randomgoal, None)
         out["actor_goal"] = pos[a_traj, a_t]
         if config.method == "gciql":
@@ -208,14 +210,16 @@ FRAME_KEYS = ("obs", "next_obs", "actor_goal", "value_goal")
 """Batch entries holding positions, sent to the networks as rendered frames."""
 
 
-def _to_device(layout: Layout, raw: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
-    """Render every position entry in one call and move it to ``device`` as uint8 (the encoder scales it)."""
+def _to_device(data: Trajectories, raw: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
+    """Render every position entry in one call, with the walls of the batch's trajectories
+    (``raw["traj"]``), and move it to ``device`` as uint8 (the encoder scales it)."""
     keys = [k for k in FRAME_KEYS if k in raw]
-    frames = torch.from_numpy(layout.render(np.concatenate([raw[k] for k in keys])))
+    traj = np.tile(raw["traj"], len(keys))
+    frames = torch.from_numpy(data.render(np.concatenate([raw[k] for k in keys]), traj))
     frames = frames.to(device).split([len(raw[k]) for k in keys])
     out = dict(zip(keys, frames, strict=True))
     for k, v in raw.items():
-        if k not in FRAME_KEYS:
+        if k not in FRAME_KEYS and k != "traj":
             out[k] = torch.from_numpy(np.asarray(v, dtype=np.float32)).to(device)
     return out
 
@@ -224,11 +228,11 @@ def _to_device(layout: Layout, raw: dict[str, np.ndarray], device: torch.device)
 
 
 class Agent:
-    """A trained baseline: its networks, config and the layout it was trained on."""
+    """A trained baseline: its networks, config and the layouts it was trained on."""
 
-    def __init__(self, config: BaselineConfig, layout: Layout, device: torch.device | str = "cpu"):
+    def __init__(self, config: BaselineConfig, layouts: tuple[Layout, ...], device: torch.device | str = "cpu"):
         self.config = config
-        self.layout = layout
+        self.layouts = tuple(layouts)
         self.device = torch.device(device)
         torch.manual_seed(config.seed)
         self.actor = Actor(config.hidden).to(self.device)
@@ -253,12 +257,12 @@ class Agent:
         return self.actor(o, g).cpu().numpy().astype(np.float64) * MAX_STEP
 
     def save(self, directory: Path) -> None:
-        """Write ``agent.pt`` (weights, config, layout) through a temporary file and a rename."""
+        """Write ``agent.pt`` (weights, config, layouts) through a temporary file and a rename."""
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         state = {
             "config": self.config.to_dict(),
-            "layout": self.layout.to_dict(),
+            "layouts": [layout.to_dict() for layout in self.layouts],
             "modules": {k: m.state_dict() for k, m in self.modules().items()},
         }
         tmp = directory / f".{CHECKPOINT}.tmp"
@@ -268,7 +272,9 @@ class Agent:
     @classmethod
     def load(cls, directory: Path, device: torch.device | str = "cpu") -> Agent:
         state = torch.load(Path(directory) / CHECKPOINT, map_location=device, weights_only=True)
-        agent = cls(BaselineConfig(**state["config"]), Layout(**state["layout"]), device)
+        # Checkpoints written before multi-layout data hold a single ``layout``.
+        layouts = state["layouts"] if "layouts" in state else [state["layout"]]
+        agent = cls(BaselineConfig(**state["config"]), tuple(Layout(**d) for d in layouts), device)
         for k, m in agent.modules().items():
             m.load_state_dict(state["modules"][k])
         return agent
@@ -351,7 +357,7 @@ def train(
 ) -> TrainResult:
     """Train one baseline on ``data``; deterministic given ``config`` and ``data`` on CPU."""
     device = resolve_device("auto" if device is None else str(device))
-    agent = Agent(config, data.layout, device)
+    agent = Agent(config, data.layouts, device)
     sampler = GoalSampler(data, np.random.default_rng(config.seed))
     opt = {k: torch.optim.Adam(m.parameters(), lr=config.lr) for k, m in agent.modules().items() if k != "target_critic"}
     step_fn = _gcbc_step if config.method == "gcbc" else _gciql_step
@@ -362,7 +368,7 @@ def train(
     start = time.perf_counter()
     running: dict[str, torch.Tensor] = {}
     for step in range(1, config.steps + 1):
-        batch = _to_device(data.layout, sampler.sample(config.batch, config), device)
+        batch = _to_device(data, sampler.sample(config.batch, config), device)
         for k, v in step_fn(agent, batch, opt).items():
             running[k] = running[k] + v if k in running else v  # summed on the device, read at log time
         if step % log_every == 0 or step == config.steps:

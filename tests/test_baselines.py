@@ -78,7 +78,7 @@ def test_train_is_deterministic_and_loss_drops(data, method):
         assert torch.equal(p1, p2)
     if method == "gciql":
         assert r1.history[-1]["critic_loss"] < r1.history[0]["critic_loss"]
-    init = Agent(cfg, data.layout).actor
+    init = Agent(cfg, data.layouts).actor
     assert any(not torch.equal(p, q) for p, q in zip(r1.agent.actor.parameters(), init.parameters(), strict=True))
 
 

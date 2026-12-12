@@ -41,6 +41,7 @@ import torch  # noqa: E402
 from jepa_maze_lab import data_dir  # noqa: E402
 from jepa_maze_lab.data import Trajectories, dataset_layout  # noqa: E402
 from jepa_maze_lab.env import Layout  # noqa: E402
+from jepa_maze_lab.latent_metrics import LOCAL_RADIUS, distance_agreement  # noqa: E402
 from jepa_maze_lab.losses import LossWeights  # noqa: E402
 from jepa_maze_lab.plan import EvalConfig, MPPIConfig, MPPIPlanner, evaluate, wilson_interval, write_json  # noqa: E402
 from jepa_maze_lab.train import EMBEDDINGS, MODEL, TrainConfig, load_run, resolve_device, save_run, train  # noqa: E402
@@ -144,45 +145,6 @@ def run_cell(
     del model
     free_memory()
     return record
-
-
-def geodesic(layout: Layout, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Shortest-path length between positions ``a`` and ``b`` (n, 2) of a point agent:
-    the straight line inside one room, else the broken line through the door, bent at
-    the doorway point closest to where the straight line meets the wall."""
-    cross = layout.room(a) * layout.room(b) < 0
-    dx = np.where(cross, b[:, 0] - a[:, 0], 1.0)
-    y = a[:, 1] + (layout.wall_x - a[:, 0]) / dx * (b[:, 1] - a[:, 1])
-    door = np.stack([np.full(len(a), float(layout.wall_x)), np.clip(y, layout.door_low + 0.5, layout.door_high - 0.5)], 1)
-    via = np.linalg.norm(a - door, axis=1) + np.linalg.norm(door - b, axis=1)
-    return np.where(cross, via, np.linalg.norm(a - b, axis=1))
-
-
-def ranks(x: np.ndarray) -> np.ndarray:
-    return np.argsort(np.argsort(x)).astype(float)
-
-
-LOCAL_RADIUS = 15.0
-"""Geodesic distance, in pixels, under which a pair of frames counts as local (about half
-a room): MPPI follows the cost from the current state, so local order matters most."""
-
-
-def distance_agreement(
-    z: np.ndarray, pos: np.ndarray, layout: Layout, max_geodesic: float | None = None,
-    n: int = 50_000, seed: int = 0, chunk: int = 10_000,
-) -> float:
-    """Spearman correlation between latent and geodesic distances over ``n`` random pairs
-    of frames (only those closer than ``max_geodesic``, if given): how well the planner's
-    cost, the distance to the goal embedding, orders states by how far they really are.
-    1 is a perfect order, 0 none."""
-    rng = np.random.default_rng(seed)
-    i, j = rng.integers(0, len(z), n), rng.integers(0, len(z), n)
-    geo = geodesic(layout, pos[i], pos[j])
-    keep = np.ones(n, bool) if max_geodesic is None else geo < max_geodesic
-    i, j, geo = i[keep], j[keep], geo[keep]
-    latent = np.concatenate([np.linalg.norm(z[i[k : k + chunk]] - z[j[k : k + chunk]], axis=1)
-                             for k in range(0, len(i), chunk)])
-    return float(np.corrcoef(ranks(latent), ranks(geo))[0, 1])
 
 
 def flat(record: dict) -> dict:

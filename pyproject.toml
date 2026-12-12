@@ -9,6 +9,7 @@ dependencies = [
     "torch",
     "matplotlib",
     "scikit-learn",
+    "ripser>=0.6.16",
 ]
 
 [dependency-groups]

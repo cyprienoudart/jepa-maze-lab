@@ -79,6 +79,12 @@ def test_report_takes_t91_from_the_runs_on_the_corrected_default_data(monkeypatc
     assert [(r["dataset"], r["method"], r["seeds"]) for r in rows] == [
         ("T91", "pldm", [0, 1, 2]), ("T91", "gciql", [0, 1]), ("T17", "pldm", [0])]
 
+    # A run saved before a training field existed reads it as its default and still counts.
+    older = pldm(2)
+    del older["train_config"]["loss"]["regularise_first_only"]
+    stitching.write_json(tmp_path / "eval" / "ablation" / "full-s2.json", older)
+    assert stitching.report("t")["rows"][0]["seeds"] == [0, 1, 2]
+
     # A run trained on another dataset or with other weights cannot stand for T91.
     stitching.write_json(tmp_path / "eval" / "ablation" / "full-s1.json", pldm(1, dataset="default-v1"))
     with pytest.raises(ValueError):

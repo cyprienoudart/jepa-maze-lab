@@ -231,14 +231,13 @@ def baseline_records(name: str = "T91") -> list[dict]:
     out = []
     for path in sorted((root / "eval" / "ablation").glob("full-s*.json")):
         r = json.loads(path.read_text())
-        expected = {
-            "train_config": TrainConfig(dataset="default", seed=r["seed"]).to_dict(),
-            "planner": MPPIConfig().to_dict(),
-            "eval_config": EvalConfig().to_dict(),
-        }
-        for key, want in json.loads(json.dumps(expected)).items():  # as saved: tuples become lists
-            got = {k: v for k, v in r[key].items() if k in want}
-            if got != want:
+        # The training config is read back by its own loader, which gives fields added
+        # after the run was saved their default value, as they were then.
+        if TrainConfig.from_dict(r["train_config"]) != TrainConfig(dataset="default", seed=r["seed"]):
+            raise ValueError(f"{path}: train_config differs from the default PLDM run, cannot stand for T91")
+        expected = {"planner": MPPIConfig().to_dict(), "eval_config": EvalConfig().to_dict()}
+        for key, want in expected.items():
+            if {k: v for k, v in r[key].items() if k in want} != want:
                 raise ValueError(f"{path}: {key} differs from the default PLDM run, cannot stand for T91")
         out.append({**r, "dataset": name, "method": "pldm", "data": stats})
     for path in sorted((root / "baselines").glob("default-gciql-s*/eval.json")):

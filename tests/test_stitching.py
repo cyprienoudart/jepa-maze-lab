@@ -60,19 +60,24 @@ def test_pipeline_end_to_end_and_resumes(monkeypatch, tmp_path):
 def test_report_takes_t91_from_the_runs_on_the_corrected_default_data(monkeypatch, tmp_path):
     monkeypatch.setenv("JEPA_MAZE_LAB_DATA", str(tmp_path))
     stats = {"crossed_fraction": 0.34, "length": 91}
-    (tmp_path / "datasets" / "default").mkdir(parents=True)
-    (tmp_path / "datasets" / "default" / "meta.json").write_text(json.dumps({"stats": stats}))
+    default = stitching.replace(stitching.DATASETS["T91"], n_transitions=3_000_000)  # same trajectories
+    meta = tmp_path / "datasets" / "default" / "meta.json"
+    stitching.write_json(meta, {"config": default.to_dict(), "stats": stats})
     rates = {"success_rate": 0.9, "success_rate_cross": 0.8, "success_rate_same_room": 1.0}
+    bench = stitching.EvalConfig().to_dict()
 
     def pldm(seed, **train):
-        return {"seed": seed, "planner": {"type": "mppi", **stitching.MPPIConfig().to_dict()},
-                "eval_config": stitching.EvalConfig().to_dict(),
+        return {"seed": seed, "planner": {"type": "mppi", **stitching.MPPIConfig().to_dict()}, "eval_config": bench,
                 "train_config": {**stitching.TrainConfig(dataset="default", seed=seed).to_dict(), **train}, **rates}
+
+    def gciql(seed, **cfg):
+        config = {**stitching.BaselineConfig(method="gciql", seed=seed).to_dict(), **cfg}
+        return {"seed": seed, "dataset": "default", "config": config, "eval_config": bench, **rates}
 
     for seed in (0, 1, 2):
         stitching.write_json(tmp_path / "eval" / "ablation" / f"full-s{seed}.json", pldm(seed))
     for seed in (0, 1):
-        stitching.write_json(tmp_path / "baselines" / f"default-gciql-s{seed}" / "eval.json", {"seed": seed, **rates})
+        stitching.write_json(tmp_path / "baselines" / f"default-gciql-s{seed}" / "eval.json", gciql(seed))
     stitching.write_json(tmp_path / "eval" / "t" / "T17-pldm-s0.json", {
         "dataset": "T17", "method": "pldm", "seed": 0, "data": {"crossed_fraction": 0.45, "length": 17}, **rates})
     rows = stitching.report("t")["rows"]
@@ -85,7 +90,16 @@ def test_report_takes_t91_from_the_runs_on_the_corrected_default_data(monkeypatc
     stitching.write_json(tmp_path / "eval" / "ablation" / "full-s2.json", older)
     assert stitching.report("t")["rows"][0]["seeds"] == [0, 1, 2]
 
-    # A run trained on another dataset or with other weights cannot stand for T91.
-    stitching.write_json(tmp_path / "eval" / "ablation" / "full-s1.json", pldm(1, dataset="default-v1"))
-    with pytest.raises(ValueError):
-        stitching.report("t")
+    # Any source that differs from the default run on the corrected data cannot stand for T91.
+    bad = [
+        (tmp_path / "eval" / "ablation" / "full-s1.json", pldm(1, dataset="default-v1")),
+        (tmp_path / "baselines" / "default-gciql-s1" / "eval.json", gciql(1, alpha=0.003)),
+        (meta, {"config": stitching.replace(default, door_fraction=0.0).to_dict(), "stats": stats}),
+    ]
+    for path, payload in bad:
+        good = json.loads(path.read_text())
+        stitching.write_json(path, payload)
+        with pytest.raises(ValueError):
+            stitching.report("t")
+        stitching.write_json(path, good)
+    assert len(stitching.report("t")["rows"]) == 3

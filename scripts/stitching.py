@@ -9,7 +9,7 @@ are trained on each and measured on the planner's benchmark (:func:`jepa_maze_la
 
 Three steps, each one resumable (finished pieces are skipped):
 
-    uv run python scripts/stitching.py collect          # datasets/stitch-<name>/
+    uv run python scripts/stitching.py collect          # datasets/stitching-<name>/
     uv run python scripts/stitching.py run --max-minutes 80
     uv run python scripts/stitching.py report           # eval/stitching/summary.json, figure.png
 
@@ -61,8 +61,9 @@ PLAN = (
     ("confined", 1), ("confined", 2),
 )
 """Cells (dataset, seed) in the order they run: one seed over the grid, then two more
-seeds on the confined data. T91 is the default data: its runs come from the baseline
-rerun on the corrected generator (3.13), so it is collected but not in the plan."""
+seeds on the confined data. T91 is the default data, already measured on the corrected
+generator (PLDM by the ablation, GCIQL by the baseline rerun, see :func:`baseline_records`),
+so it is collected but not in the plan."""
 
 
 def dataset_dir(prefix: str, name: str) -> Path:
@@ -219,32 +220,51 @@ def figure(rows: list[dict], path: Path) -> None:
     os.replace(tmp, path)
 
 
+def _check(path: Path, key: str, same: bool) -> None:
+    if not same:
+        raise ValueError(f"{path}: {key} differs from the default run on {DEFAULT_DATASET!r}, cannot stand for T91")
+
+
+def _same_dict(saved: dict, want: dict) -> bool:
+    return {k: v for k, v in saved.items() if k in want} == want
+
+
+DEFAULT_DATASET = "default"
+
+
 def baseline_records(name: str = "T91") -> list[dict]:
-    """The default-data results already measured on the corrected generator, as records of
-    dataset ``name``: PLDM from the full-loss runs of the ablation (``eval/ablation/full-s<seed>.json``,
-    3 seeds, same training, planner and benchmark as 3.13), GCIQL from the baseline rerun
-    (``baselines/default-gciql-s<seed>/eval.json``). The default dataset is T91 (same config
-    and seed as ``stitching-T91``). A PLDM record trained or evaluated otherwise is refused."""
+    """Results already measured on the corrected default data, as records of dataset ``name``:
+    PLDM from the full-loss runs of the ablation (``eval/ablation/full-s<seed>.json``, 3
+    seeds), GCIQL from the baseline rerun (``baselines/default-gciql-s<seed>/eval.json``).
+
+    Every source is checked, so a later change cannot slip in unnoticed: the default
+    dataset must have the config of ``DATASETS[name]`` (same trajectories, its transition
+    count rounded differently), and each run the default training (read back through its
+    own loader, which gives fields added after the run was saved their default value, as
+    they were then), planner and benchmark. A source that differs raises ``ValueError``.
+    """
     root = data_dir()
-    meta = root / "datasets" / "default" / "meta.json"
-    if not meta.exists():
+    meta_path = root / "datasets" / DEFAULT_DATASET / "meta.json"
+    if not meta_path.exists():
         return []
-    stats = json.loads(meta.read_text())["stats"]
+    meta = json.loads(meta_path.read_text())
+    cfg, want = CollectConfig.from_dict(meta["config"]), DATASETS[name]
+    _check(meta_path, "collect config",
+           cfg == replace(want, n_transitions=cfg.n_transitions) and cfg.n_trajectories == want.n_trajectories)
+    stats = meta["stats"]
     out = []
     for path in sorted((root / "eval" / "ablation").glob("full-s*.json")):
         r = json.loads(path.read_text())
-        # The training config is read back by its own loader, which gives fields added
-        # after the run was saved their default value, as they were then.
-        if TrainConfig.from_dict(r["train_config"]) != TrainConfig(dataset="default", seed=r["seed"]):
-            raise ValueError(f"{path}: train_config differs from the default PLDM run, cannot stand for T91")
-        expected = {"planner": MPPIConfig().to_dict(), "eval_config": EvalConfig().to_dict()}
-        for key, want in expected.items():
-            if {k: v for k, v in r[key].items() if k in want} != want:
-                raise ValueError(f"{path}: {key} differs from the default PLDM run, cannot stand for T91")
+        _check(path, "train_config", TrainConfig.from_dict(r["train_config"]) == TrainConfig(dataset=DEFAULT_DATASET, seed=r["seed"]))
+        _check(path, "planner", _same_dict(r["planner"], MPPIConfig().to_dict()))
+        _check(path, "eval_config", _same_dict(r["eval_config"], EvalConfig().to_dict()))
         out.append({**r, "dataset": name, "method": "pldm", "data": stats})
-    for path in sorted((root / "baselines").glob("default-gciql-s*/eval.json")):
+    for path in sorted((root / "baselines").glob(f"{DEFAULT_DATASET}-gciql-s*/eval.json")):
         r = json.loads(path.read_text())
-        out.append({**r, "dataset": name, "method": "gciql", "seed": r["seed"], "data": stats})
+        _check(path, "config", r.get("dataset") == DEFAULT_DATASET
+               and BaselineConfig(**r["config"]) == BaselineConfig(method="gciql", seed=r["seed"]))
+        _check(path, "eval_config", _same_dict(r["eval_config"], EvalConfig().to_dict()))
+        out.append({**r, "dataset": name, "method": "gciql", "data": stats})
     return out
 
 

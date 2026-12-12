@@ -17,6 +17,7 @@ over several sessions (for instance one seed at a time) and the summary rebuilt 
 
     uv run python scripts/ablation.py --seed 0                 # every variant, seed 0
     uv run python scripts/ablation.py --seed 1 --seed 2        # the other seeds
+    uv run python scripts/ablation.py --variant full-first --variant no-time-first  # controls
     uv run python scripts/ablation.py --summary-only           # table and figure only
 """
 

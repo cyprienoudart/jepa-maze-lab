@@ -307,6 +307,9 @@ def summarise(root: Path) -> dict:
         for key in ("unseen", "seen", "swapped"):
             if key in c:
                 row.setdefault(key, []).append(c[key]["success_rate"])
+        if "swapped" in c:
+            # The true-walls rate of the same seeds, so the swap is compared seed for seed.
+            row.setdefault("unseen_swap_seeds", []).append(c["unseen"]["success_rate"])
         if "prediction" in c:
             for key in ("seen", "unseen"):
                 row.setdefault(f"prediction_{key}", []).append(c["prediction"][key]["relative_mse"])
@@ -346,7 +349,8 @@ def draw(summary: dict, path: Path) -> None:
 
     ax = axes[1]
     bars = [
-        (f"{m}\nN={n}", rows[n]["unseen_mean"], rows[n]["swapped_mean"], colours.get(m))
+        (f"{m}\nN={n}\n{len(rows[n]['swapped'])} seed(s)", rows[n]["unseen_swap_seeds_mean"], rows[n]["swapped_mean"],
+         colours.get(m))
         for m, rows in summary["table"].items()
         for n in sorted(rows, key=int)
         if "swapped" in rows[n]

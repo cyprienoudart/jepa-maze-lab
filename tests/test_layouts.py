@@ -167,6 +167,8 @@ def test_cells_run_resume_and_summarise(tmp_path):
     summary = layouts.summarise(tmp_path)
     assert summary["cells"] == 2
     assert set(summary["table"]) == {"pldm", "gciql"}
-    assert "unseen_mean" in summary["table"]["pldm"]["3"]
+    row = summary["table"]["pldm"]["3"]
+    assert "unseen_mean" in row
+    assert row["unseen_swap_seeds"] == row["unseen"]  # every cell here has its swap test
     layouts.draw(summary, tmp_path / "layouts.png")
     assert (tmp_path / "layouts.png").stat().st_size > 0

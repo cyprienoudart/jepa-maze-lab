@@ -110,6 +110,102 @@ def _to_device(batch: dict[str, np.ndarray], device: torch.device) -> tuple[torc
     return obs, actions
 
 
+class Trainer:
+    """A training run that can stop and resume: :meth:`run` advances it to a given step,
+    :meth:`save` / :meth:`load` write and restore everything it depends on (weights,
+    optimiser, learning-rate schedule, the batch sampler's random state, the history).
+
+    The schedule always spans ``config.steps``, so a run stopped at any step and resumed
+    gives the same weights as one that never stopped (exactly on CPU)."""
+
+    def __init__(self, config: TrainConfig, traj: Trajectories) -> None:
+        self.config = config
+        self.device = resolve_device(config.device)
+        torch.manual_seed(config.seed)
+        self.rng = np.random.default_rng(config.seed)
+        self.train_traj, self.held = split(traj, config.holdout_fraction, config.split_seed)
+        self.model = WorldModel(config.model).to(self.device)
+        self.opt = torch.optim.Adam(self.model.parameters(), lr=config.lr)
+        self.sched = torch.optim.lr_scheduler.CosineAnnealingLR(self.opt, T_max=config.steps)
+        self.step = 0
+        self.history: list[dict] = []
+        self.seconds = 0.0
+        """Training time spent so far, over every session of the run."""
+
+    def run(self, until: int | None = None, progress: Callable[[dict], None] | None = None) -> None:
+        """Train from the current step up to ``until`` (default and maximum:
+        ``config.steps``). ``progress`` receives every logged history entry."""
+        until = self.config.steps if until is None else until
+        if not self.step <= until <= self.config.steps:
+            raise ValueError(f"cannot run from step {self.step} to {until} (schedule of {self.config.steps})")
+        config, model = self.config, self.model
+        start = time.perf_counter() - self.seconds
+        model.train()
+        while self.step < until:
+            self.step += 1
+            batch = self.train_traj.sample(self.rng, config.batch_size, config.horizon + 1)
+            obs, actions = _to_device(batch, self.device)
+            z, pred = model(obs, actions)
+            loss, terms = pldm_loss(model, z, pred, actions, config.loss)
+            self.opt.zero_grad(set_to_none=True)
+            loss.backward()
+            self.opt.step()
+            self.sched.step()
+            if self.step % config.log_every == 0 or self.step == config.steps:
+                entry = {"step": self.step, "seconds": round(time.perf_counter() - start, 1)}
+                entry |= {k: float(v) for k, v in terms.items()}
+                entry["batch_std"] = float(z.detach().std(dim=0).mean())
+                self.history.append(entry)
+                if progress:
+                    progress(entry)
+        self.seconds = time.perf_counter() - start
+
+    def result(self) -> TrainResult:
+        """Measure the model at the current step; the model is copied to the CPU, so
+        training can go on afterwards."""
+        metrics = evaluate(self.model, self.config, self.train_traj, self.held)
+        self.model.train()
+        metrics["train_seconds"] = round(self.seconds, 1)
+        metrics["device"] = str(self.device)
+        metrics["step"] = self.step
+        model = WorldModel(self.config.model)
+        model.load_state_dict({k: v.cpu() for k, v in self.model.state_dict().items()})
+        return TrainResult(model, self.config, metrics, list(self.history), self.held)
+
+    def state_dict(self) -> dict:
+        return {
+            "config": self.config.to_dict(),
+            "step": self.step,
+            "seconds": self.seconds,
+            "history": self.history,
+            "model": self.model.state_dict(),
+            "opt": self.opt.state_dict(),
+            "sched": self.sched.state_dict(),
+            "rng": self.rng.bit_generator.state,
+            "torch_rng": torch.get_rng_state(),
+        }
+
+    def save(self, path: Path) -> None:
+        """Write the full training state to ``path`` (temporary file, then rename)."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, lambda p: torch.save(self.state_dict(), p))
+
+    @classmethod
+    def load(cls, path: Path, traj: Trajectories) -> Trainer:
+        """Resume a run saved by :meth:`save`, on the same dataset."""
+        state = torch.load(Path(path), map_location="cpu", weights_only=True)
+        config = TrainConfig.from_dict(state["config"])
+        trainer = cls(config, traj)
+        trainer.model.load_state_dict(state["model"])
+        trainer.opt.load_state_dict(state["opt"])
+        trainer.sched.load_state_dict(state["sched"])
+        trainer.rng.bit_generator.state = state["rng"]
+        torch.set_rng_state(state["torch_rng"])
+        trainer.step, trainer.seconds, trainer.history = state["step"], state["seconds"], state["history"]
+        return trainer
+
+
 def train(
     config: TrainConfig,
     traj: Trajectories,
@@ -118,40 +214,11 @@ def train(
     """Train a world model on ``traj`` and measure it on its held-out trajectories.
 
     Deterministic on CPU given the config and the dataset. ``progress`` receives every
-    logged history entry.
+    logged history entry. :class:`Trainer` does the same in resumable pieces.
     """
-    device = resolve_device(config.device)
-    torch.manual_seed(config.seed)
-    rng = np.random.default_rng(config.seed)
-    train_traj, held = split(traj, config.holdout_fraction, config.split_seed)
-
-    model = WorldModel(config.model).to(device)
-    opt = torch.optim.Adam(model.parameters(), lr=config.lr)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=config.steps)
-
-    history: list[dict] = []
-    start = time.perf_counter()
-    model.train()
-    for step in range(1, config.steps + 1):
-        obs, actions = _to_device(train_traj.sample(rng, config.batch_size, config.horizon + 1), device)
-        z, pred = model(obs, actions)
-        loss, terms = pldm_loss(model, z, pred, actions, config.loss)
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
-        sched.step()
-        if step % config.log_every == 0 or step == config.steps:
-            entry = {"step": step, "seconds": round(time.perf_counter() - start, 1)}
-            entry |= {k: float(v) for k, v in terms.items()}
-            entry["batch_std"] = float(z.detach().std(dim=0).mean())
-            history.append(entry)
-            if progress:
-                progress(entry)
-
-    metrics = evaluate(model, config, train_traj, held)
-    metrics["train_seconds"] = round(time.perf_counter() - start, 1)
-    metrics["device"] = str(device)
-    return TrainResult(model.cpu(), config, metrics, history, held)
+    trainer = Trainer(config, traj)
+    trainer.run(progress=progress)
+    return trainer.result()
 
 
 @torch.no_grad()

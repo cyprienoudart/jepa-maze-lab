@@ -171,16 +171,25 @@ class Layout:
 
     def render(self, pos: np.ndarray) -> np.ndarray:
         """Observations for positions of shape (..., 2): uint8 (..., 2, size, size), channels (agent, walls)."""
-        pos = np.asarray(pos, dtype=np.float64)
-        lead = pos.shape[:-1]
-        flat = pos.reshape(-1, 2)
-        idx = np.arange(self.size, dtype=np.float64)
-        gx = np.exp(-((idx[None, :] - flat[:, :1]) ** 2) / (2 * DOT_STD**2))  # (n, cols)
-        gy = np.exp(-((idx[None, :] - flat[:, 1:]) ** 2) / (2 * DOT_STD**2))  # (n, rows)
-        agent = np.clip(gy[:, :, None] * gx[:, None, :] * 255.0, 0, 255).astype(np.uint8)
-        walls = np.broadcast_to(self.wall_image(), agent.shape)
-        obs = np.stack([agent, walls], axis=1)
-        return obs.reshape(*lead, 2, self.size, self.size)
+        return render(pos, self.wall_image())
+
+
+def render(pos: np.ndarray, walls: np.ndarray) -> np.ndarray:
+    """Observations uint8 (..., 2, S, S) for positions (..., 2), channels (agent, walls).
+
+    ``walls`` is a walls channel uint8 (S, S), or one per position (..., S, S), so a batch
+    can mix layouts of the same size.
+    """
+    pos = np.asarray(pos, dtype=np.float64)
+    lead, size = pos.shape[:-1], walls.shape[-1]
+    flat = pos.reshape(-1, 2)
+    idx = np.arange(size, dtype=np.float64)
+    gx = np.exp(-((idx[None, :] - flat[:, :1]) ** 2) / (2 * DOT_STD**2))  # (n, cols)
+    gy = np.exp(-((idx[None, :] - flat[:, 1:]) ** 2) / (2 * DOT_STD**2))  # (n, rows)
+    agent = np.clip(gy[:, :, None] * gx[:, None, :] * 255.0, 0, 255).astype(np.uint8)
+    walls = np.broadcast_to(walls, (*lead, size, size)).reshape(agent.shape)
+    obs = np.stack([agent, walls], axis=1)
+    return obs.reshape(*lead, 2, size, size)
 
 
 def clip_action(action: np.ndarray) -> np.ndarray:

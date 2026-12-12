@@ -39,7 +39,7 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 from jepa_maze_lab import data_dir  # noqa: E402
-from jepa_maze_lab.data import META, CollectConfig, Trajectories  # noqa: E402
+from jepa_maze_lab.data import Trajectories, dataset_layout  # noqa: E402
 from jepa_maze_lab.env import Layout  # noqa: E402
 from jepa_maze_lab.losses import LossWeights  # noqa: E402
 from jepa_maze_lab.plan import EvalConfig, MPPIConfig, MPPIPlanner, evaluate, wilson_interval, write_json  # noqa: E402
@@ -305,8 +305,7 @@ def main() -> None:
                 rec = run_cell(variant, seed, base, traj, traj.layout, eval_cfg, mppi_cfg, root, a.out, device)
                 line = {k: round(v, 4) for k, v in flat(rec).items() if v is not None}
                 print(json.dumps({"cell": cell_name(variant, seed), **line}), flush=True)
-    meta = json.loads((root / "datasets" / a.dataset / META).read_text())
-    summary = summarise(root, a.out, CollectConfig.from_dict(meta["config"]).layout)
+    summary = summarise(root, a.out, dataset_layout(root / "datasets" / a.dataset))
     print(json.dumps({v: {"mean": s["mean"], "std": s["std"], "paper": s["paper"]} for v, s in summary.items()},
                      indent=2))
 

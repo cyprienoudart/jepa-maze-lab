@@ -210,6 +210,8 @@ def figure(rows: list[dict], path: Path) -> None:
     bx.set_ylim(0, 1.02)
     bx.grid(alpha=0.3, axis="y")
     bx.set_title("No trajectory through the door (hatched: other room)", fontsize=10)
+    bx.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=colours[m]) for m in METHODS],
+              labels=[m.upper() for m in METHODS], fontsize=8, loc="upper right")
     fig.tight_layout()
     tmp = path.with_name(f".{path.stem}.tmp{path.suffix}")
     fig.savefig(tmp, dpi=130)

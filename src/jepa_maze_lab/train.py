@@ -237,6 +237,12 @@ def rankme(z: np.ndarray, eps: float = 1e-7) -> float:
     return float(np.exp(-(p * np.log(p)).sum()))
 
 
+def probe_r2(z_fit: np.ndarray, pos_fit: np.ndarray, z_test: np.ndarray, pos_test: np.ndarray) -> float:
+    """R^2 on ``(z_test, pos_test)`` of a linear position probe fitted on ``(z_fit, pos_fit)``."""
+    probe = Ridge(alpha=1e-3).fit(z_fit, pos_fit)
+    return float(r2_score(pos_test, probe.predict(z_test)))
+
+
 def frames(traj: Trajectories, n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     """``n`` random frames of ``traj``: observations uint8 (n, C, H, W) and positions (n, 2)."""
     b = traj.sample(np.random.default_rng(seed), n, 1)
@@ -249,7 +255,6 @@ def evaluate(model: WorldModel, config: TrainConfig, train_traj: Trajectories, h
     fit_obs, fit_pos = frames(train_traj, config.probe_frames, config.split_seed + 1)
     test_obs, test_pos = frames(held, config.probe_frames, config.split_seed + 2)
     z_fit, z_test = embed(model, fit_obs), embed(model, test_obs)
-    probe = Ridge(alpha=1e-3).fit(z_fit, fit_pos)
 
     device = next(model.parameters()).device
     seq = held.sample(np.random.default_rng(config.split_seed + 3), 512, config.horizon + 1)
@@ -259,7 +264,7 @@ def evaluate(model: WorldModel, config: TrainConfig, train_traj: Trajectories, h
     return {
         "std": float(z_test.std(axis=0).mean()),
         "rankme": rankme(z_test),
-        "probe_r2": float(r2_score(test_pos, probe.predict(z_test))),
+        "probe_r2": probe_r2(z_fit, fit_pos, z_test, test_pos),
         "pred_mse": float((pred - z[:, 1:]).pow(2).mean()),
         "embed_dim": int(z_test.shape[1]),
         "held_out_trajectories": len(held),

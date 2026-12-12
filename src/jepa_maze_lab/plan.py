@@ -237,7 +237,9 @@ def wilson_interval(successes: int, n: int, z: float = 1.959964) -> tuple[float,
     p = successes / n
     centre = (p + z * z / (2 * n)) / (1 + z * z / n)
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
-    return max(0.0, centre - half), min(1.0, centre + half)
+    # The interval always contains p; rounding alone can leave a bound a hair on the
+    # wrong side of it (high = 1 - 1e-16 at p = 1), so clamp to p, not only to [0, 1].
+    return max(0.0, min(p, centre - half)), min(1.0, max(p, centre + half))
 
 
 def evaluate(policy: Policy, layout: Layout, config: EvalConfig | None = None) -> dict:

@@ -3,7 +3,8 @@
     L = L_sim + alpha * L_var + beta * L_cov + delta * L_time-sim + omega * L_IDM
 
 All terms act on flat embeddings shaped (B, T, D). ``L_var`` and ``L_cov`` are computed
-over the batch at every time step, then averaged over time.
+over the batch at every time step, then averaged over time; with
+``LossWeights.regularise_first_only``, on the first time step only, as PLDM's code does.
 """
 
 from __future__ import annotations
@@ -28,6 +29,9 @@ class LossWeights:
     """Inverse dynamics (``L_IDM``)."""
     std_margin: float = 1.0
     """Target standard deviation of every embedding dimension in ``L_var``."""
+    regularise_first_only: bool = False
+    """Apply ``L_var`` and ``L_cov`` to the first encoding of each sequence only (PLDM's
+    code) instead of every encoding (the default here, set in 3.3)."""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -72,10 +76,11 @@ def pldm_loss(
     A term whose weight is zero is not computed (it would add nothing to the gradient).
     """
     terms = {"sim": sim_loss(pred, z[:, 1:])}
+    reg = z[:, :1] if w.regularise_first_only else z
     if w.alpha:
-        terms["var"] = var_loss(z, w.std_margin)
+        terms["var"] = var_loss(reg, w.std_margin)
     if w.beta:
-        terms["cov"] = cov_loss(z)
+        terms["cov"] = cov_loss(reg)
     if w.delta:
         terms["time_sim"] = time_sim_loss(z)
     if w.omega:

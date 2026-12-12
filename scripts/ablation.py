@@ -38,11 +38,11 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 from jepa_maze_lab import data_dir  # noqa: E402
-from jepa_maze_lab.data import Trajectories  # noqa: E402
+from jepa_maze_lab.data import META, CollectConfig, Trajectories  # noqa: E402
 from jepa_maze_lab.env import Layout  # noqa: E402
 from jepa_maze_lab.losses import LossWeights  # noqa: E402
 from jepa_maze_lab.plan import EvalConfig, MPPIConfig, MPPIPlanner, evaluate, wilson_interval, write_json  # noqa: E402
-from jepa_maze_lab.train import MODEL, TrainConfig, load_run, resolve_device, save_run, train  # noqa: E402
+from jepa_maze_lab.train import EMBEDDINGS, MODEL, TrainConfig, load_run, resolve_device, save_run, train  # noqa: E402
 
 FULL = LossWeights()
 OMEGA = 1.0
@@ -56,9 +56,13 @@ VARIANTS: dict[str, LossWeights] = {
     "no-time": replace(FULL, delta=0.0),
     "idm": replace(FULL, omega=OMEGA),
     "pred-only": LossWeights(alpha=0.0, beta=0.0, delta=0.0, omega=0.0),
+    "full-first": replace(FULL, regularise_first_only=True),
+    "no-time-first": replace(FULL, delta=0.0, regularise_first_only=True),
 }
-"""Objective of each variant: the full PLDM objective with one term changed, and the
-prediction loss alone (the collapsed model of 3.3)."""
+"""Objective of each variant: the full PLDM objective with one term changed, the
+prediction loss alone (the collapsed model of 3.3), and two controls with ``L_var`` and
+``L_cov`` on the first encoding only, as PLDM's code applies them: do they explain why
+dropping ``L_time-sim`` costs the paper more than it costs us?"""
 
 PAPER: dict[str, tuple[float, float] | None] = {
     "full": (0.980, 0.015),
@@ -67,10 +71,15 @@ PAPER: dict[str, tuple[float, float] | None] = {
     "no-time": (0.710, 0.030),
     "idm": (0.980, 0.015),  # the paper's "omega = 0" row, i.e. its full model
     "pred-only": None,
+    "full-first": (0.980, 0.015),  # the paper's full model, regularised the same way
+    "no-time-first": (0.710, 0.030),  # the paper's delta = 0 row
 }
 """Two-Rooms success rate, mean and standard deviation over seeds (PLDM, appendix D.1.2)."""
 
-MEASURES = ("success_rate", "success_rate_cross", "success_rate_same_room", "std", "rankme", "probe_r2", "pred_mse")
+MEASURES = (
+    "success_rate", "success_rate_cross", "success_rate_same_room",
+    "std", "rankme", "probe_r2", "pred_mse", "distance_agreement", "local_agreement",
+)
 
 
 def cell_name(variant: str, seed: int) -> str:
@@ -136,10 +145,50 @@ def run_cell(
     return record
 
 
+def geodesic(layout: Layout, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Shortest-path length between positions ``a`` and ``b`` (n, 2) of a point agent:
+    the straight line inside one room, else the broken line through the door, bent at
+    the doorway point closest to where the straight line meets the wall."""
+    cross = layout.room(a) * layout.room(b) < 0
+    dx = np.where(cross, b[:, 0] - a[:, 0], 1.0)
+    y = a[:, 1] + (layout.wall_x - a[:, 0]) / dx * (b[:, 1] - a[:, 1])
+    door = np.stack([np.full(len(a), float(layout.wall_x)), np.clip(y, layout.door_low + 0.5, layout.door_high - 0.5)], 1)
+    via = np.linalg.norm(a - door, axis=1) + np.linalg.norm(door - b, axis=1)
+    return np.where(cross, via, np.linalg.norm(a - b, axis=1))
+
+
+def ranks(x: np.ndarray) -> np.ndarray:
+    return np.argsort(np.argsort(x)).astype(float)
+
+
+LOCAL_RADIUS = 15.0
+"""Geodesic distance, in pixels, under which a pair of frames counts as local (about half
+a room): MPPI follows the cost from the current state, so local order matters most."""
+
+
+def distance_agreement(
+    z: np.ndarray, pos: np.ndarray, layout: Layout, max_geodesic: float | None = None,
+    n: int = 50_000, seed: int = 0, chunk: int = 10_000,
+) -> float:
+    """Spearman correlation between latent and geodesic distances over ``n`` random pairs
+    of frames (only those closer than ``max_geodesic``, if given): how well the planner's
+    cost, the distance to the goal embedding, orders states by how far they really are.
+    1 is a perfect order, 0 none."""
+    rng = np.random.default_rng(seed)
+    i, j = rng.integers(0, len(z), n), rng.integers(0, len(z), n)
+    geo = geodesic(layout, pos[i], pos[j])
+    keep = np.ones(n, bool) if max_geodesic is None else geo < max_geodesic
+    i, j, geo = i[keep], j[keep], geo[keep]
+    latent = np.concatenate([np.linalg.norm(z[i[k : k + chunk]] - z[j[k : k + chunk]], axis=1)
+                             for k in range(0, len(i), chunk)])
+    return float(np.corrcoef(ranks(latent), ranks(geo))[0, 1])
+
+
 def flat(record: dict) -> dict:
-    """The measures of one record, success rates and embedding measures side by side."""
+    """The measures of one record, success rates and embedding measures side by side
+    (the distance agreements only once :func:`summarise` has added them)."""
     m = record["train_metrics"]
-    return {k: record[k] if k in record else m[k] for k in MEASURES}
+    return {k: record[k] if k in record else m[k] for k in MEASURES if k in record or k in m}
 
 
 def aggregate(records: list[dict]) -> dict:
@@ -168,7 +217,7 @@ def draw(summary: dict, path: Path) -> None:
     """Success rate next to the paper's, and the embedding measures, one bar per variant."""
     names = list(summary)
     x = np.arange(len(names))
-    fig, axes = plt.subplots(1, 4, figsize=(17, 4.2), gridspec_kw={"width_ratios": [2, 1, 1, 1]})
+    fig, axes = plt.subplots(1, 6, figsize=(24, 4.2), gridspec_kw={"width_ratios": [2, 1, 1, 1, 1, 1]})
     ax = axes[0]
     ours = [summary[v]["mean"]["success_rate"] for v in names]
     ours_err = [summary[v]["std"]["success_rate"] for v in names]
@@ -189,6 +238,8 @@ def draw(summary: dict, path: Path) -> None:
         (axes[1], "std", "embedding std (mean over dims)", True),
         (axes[2], "rankme", "effective rank (RankMe)", False),
         (axes[3], "probe_r2", "position probe R^2", False),
+        (axes[4], "distance_agreement", "latent vs geodesic distance, all pairs", False),
+        (axes[5], "local_agreement", f"same, pairs under {LOCAL_RADIUS:.0f} px", False),
     ):
         ax.bar(x, [summary[v]["mean"][key] for v in names], 0.6, yerr=[summary[v]["std"][key] for v in names],
                capsize=3, color="tab:gray")
@@ -204,10 +255,18 @@ def draw(summary: dict, path: Path) -> None:
     tmp.replace(path)
 
 
-def summarise(root: Path, out: str) -> dict:
-    """Aggregate every record under ``eval/<out>``, write the summary and the figure."""
+def summarise(root: Path, out: str, layout: Layout) -> dict:
+    """Aggregate every record under ``eval/<out>``, write the summary and the figure.
+
+    ``distance_agreement`` and ``local_agreement`` are measured here, on the held-out embeddings each run saved
+    (``embeddings.npz``), so it covers every cell whatever code version trained it."""
     folder = root / "eval" / out
     records = [json.loads(p.read_text()) for p in sorted(folder.glob("*-s*.json"))]
+    for r in records:
+        saved = np.load(Path(r["run"]) / EMBEDDINGS)
+        z, pos = saved["embeddings"], saved["positions"]
+        r["distance_agreement"] = distance_agreement(z, pos, layout)
+        r["local_agreement"] = distance_agreement(z, pos, layout, max_geodesic=LOCAL_RADIUS)
     summary = aggregate(records)
     write_json(folder / "summary.json", {"commit": commit(), "variants": summary})
     if summary:
@@ -245,7 +304,8 @@ def main() -> None:
                 rec = run_cell(variant, seed, base, traj, traj.layout, eval_cfg, mppi_cfg, root, a.out, device)
                 line = {k: round(v, 4) for k, v in flat(rec).items() if v is not None}
                 print(json.dumps({"cell": cell_name(variant, seed), **line}), flush=True)
-    summary = summarise(root, a.out)
+    meta = json.loads((root / "datasets" / a.dataset / META).read_text())
+    summary = summarise(root, a.out, CollectConfig.from_dict(meta["config"]).layout)
     print(json.dumps({v: {"mean": s["mean"], "std": s["std"], "paper": s["paper"]} for v, s in summary.items()},
                      indent=2))
 

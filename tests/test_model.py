@@ -69,6 +69,18 @@ def test_zero_weights_leave_only_prediction():
     assert set(terms) == {"loss", "sim", "var", "cov", "time_sim", "idm"}
 
 
+def test_first_only_regularises_the_first_encoding_alone():
+    """Later encodings collapsed: penalised by default, ignored with regularise_first_only."""
+    model = WorldModel(TINY)
+    z = torch.cat([torch.randn(64, 1, 16), torch.zeros(64, 2, 16)], dim=1)
+    pred = torch.zeros(64, 2, 16)
+    _, every = pldm_loss(model, z, pred, torch.zeros(64, 2, 2), LossWeights())
+    _, first = pldm_loss(model, z, pred, torch.zeros(64, 2, 2), LossWeights(regularise_first_only=True))
+    assert first["var"] == pytest.approx(float(var_loss(z[:, :1])))
+    assert first["cov"] == pytest.approx(float(cov_loss(z[:, :1])))
+    assert every["var"] > first["var"] + 0.5
+
+
 def test_rankme():
     rng = np.random.default_rng(0)
     assert rankme(np.ones((100, 8))) == pytest.approx(1.0, abs=1e-3)
